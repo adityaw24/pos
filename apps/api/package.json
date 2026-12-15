@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@pos/db": "workspace:*",
+    "better-auth": "^1.7.30",
     "hono": "^5.0.3"
   },
   "devDependencies": {
