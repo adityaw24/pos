@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-api dev-web build-web db-generate db-migrate db-studio ports stop
+.PHONY: help install dev dev-api dev-web build-web db-generate db-migrate db-seed db-studio ports stop
 
 WEB_PORT ?= 3000
 API_PORT ?= 3001
@@ -27,6 +27,9 @@ db-generate: ## Generate SQL migration from schema changes
 
 db-migrate: ## Apply pending migrations (direct Neon URL)
 	cd packages/db && bun --env-file=$(ENV_FILE) run migrate
+
+db-seed: ## Create demo outlet + owner (SEED_OWNER_* in apps/api/.env)
+	cd apps/api && bun --env-file=$(ENV_FILE) --env-file=.env src/seed.ts
 
 db-studio: ## Open Drizzle Studio
 	cd packages/db && bun --env-file=$(ENV_FILE) run studio
