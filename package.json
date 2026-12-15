@@ -1,0 +1,20 @@
+{
+  "name": "pos",
+  "private": true,
+  "packageManager": "bun@1.4.5",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "bun run --filter web dev",
+    "dev:api": "bun run --filter api dev",
+    "build:web": "bun run --filter web build",
+    "db:generate": "bun run --filter @pos/db generate",
+    "db:migrate": "bun run --filter @pos/db migrate"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.22",
+    "@neon/env": "^2.1.25"
+  }
+}
