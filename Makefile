@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-api dev-web build-web db-generate db-migrate db-seed db-studio ports stop
+.PHONY: help install dev dev-api dev-web build-web typecheck db-generate db-migrate db-seed db-studio ports stop
 
 WEB_PORT ?= 3000
 API_PORT ?= 3001
@@ -21,6 +21,9 @@ dev-web: ## Run web only (Next.js on port 3000)
 
 build-web: ## Production build of the web app
 	bun run --filter web build
+
+typecheck: ## Type-check API (includes @pos/db via imports)
+	cd apps/api && bunx tsc --noEmit
 
 db-generate: ## Generate SQL migration from schema changes
 	cd packages/db && bun --env-file=$(ENV_FILE) run generate
