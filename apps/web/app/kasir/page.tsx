@@ -559,7 +559,10 @@ export default function KasirPage() {
               className="inline-flex items-center gap-2 rounded-xl border border-primary/30 bg-primary-soft px-3 py-2 text-sm font-medium text-primary transition-colors hover:border-primary"
             >
               <Clock className="h-4 w-4" aria-hidden="true" />
-              <span className="tabular-nums">{clockWithZone.format(new Date(shift.openedAt))}</span>
+              <span className="tabular-nums">
+                <span className="hidden sm:inline">Shift sejak </span>
+                {clockWithZone.format(new Date(shift.openedAt))}
+              </span>
               <span className="hidden lg:inline">· Tutup shift</span>
             </button>
           )}
