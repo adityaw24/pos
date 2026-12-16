@@ -171,6 +171,126 @@ const MAX_QTY = 50;
 // The payment page re-checks the status this often until the webhook marks the order paid.
 const PAYMENT_POLL_MS = 4000;
 
+// Retry while the receipt (payment row) isn't readable yet right after the order turned paid.
+const RECEIPT_RETRY_MS = 3000;
+
+type PublicOrder = {
+  order: {
+    id: string;
+    invoiceNo: string;
+    status: string;
+    paymentStatus: string;
+    customerName: string | null;
+    subtotal: number;
+    serviceCharge: number;
+    tax: number;
+    total: number;
+    createdAt: string;
+    tableName: string | null;
+    outletName: string;
+  };
+  items: { name: string; unitPrice: number; qty: number; lineTotal: number }[];
+  receipt: {
+    method: string;
+    amount: number;
+    cashReceived: number | null;
+    changeAmount: number | null;
+    paidAt: string | null;
+  } | null;
+};
+
+const RECEIPT_METHOD: Record<string, string> = {
+  cash: "Tunai",
+  qris: "QRIS",
+  bank_transfer: "Transfer VA",
+  manual_transfer: "Transfer bank",
+  card_manual: "Kartu",
+};
+
+const receiptTime = new Intl.DateTimeFormat("id-ID", {
+  timeZone: "Asia/Jakarta",
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+type ReceiptRow = { left: string; right?: string; bold?: boolean; center?: boolean; rule?: boolean };
+
+function receiptRows(data: PublicOrder): ReceiptRow[] {
+  const { order, items, receipt } = data;
+  const rows: ReceiptRow[] = [
+    { left: order.outletName, bold: true, center: true },
+    { left: [order.tableName, order.customerName].filter(Boolean).join(" · "), center: true },
+    { left: order.invoiceNo, center: true },
+    { left: "", rule: true },
+    ...items.map((item) => ({ left: `${item.qty}× ${item.name}`, right: rupiah.format(item.lineTotal) })),
+    { left: "", rule: true },
+    { left: "Subtotal", right: rupiah.format(order.subtotal) },
+  ];
+  if (order.serviceCharge > 0) rows.push({ left: "Service", right: rupiah.format(order.serviceCharge) });
+  if (order.tax > 0) rows.push({ left: "Pajak", right: rupiah.format(order.tax) });
+  rows.push({ left: "Total", right: rupiah.format(order.total), bold: true });
+  if (receipt) {
+    rows.push({ left: "", rule: true });
+    rows.push({ left: RECEIPT_METHOD[receipt.method] ?? receipt.method, right: rupiah.format(receipt.cashReceived ?? receipt.amount) });
+    if (receipt.changeAmount) rows.push({ left: "Kembalian", right: rupiah.format(receipt.changeAmount) });
+    if (receipt.paidAt) rows.push({ left: "Dibayar", right: receiptTime.format(new Date(receipt.paidAt)) });
+  }
+  rows.push({ left: "", rule: true }, { left: "LUNAS · Terima kasih!", bold: true, center: true });
+  return rows;
+}
+
+// Drawn straight onto a canvas (no screenshot library) so the customer can keep a PNG of the receipt.
+function renderReceiptPng(data: PublicOrder): string | null {
+  const rows = receiptRows(data);
+  const scale = 2;
+  const width = 360;
+  const pad = 20;
+  const lineHeight = 22;
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = (pad * 2 + rows.length * lineHeight) * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, canvas.height / scale);
+  ctx.fillStyle = "#111111";
+  ctx.textBaseline = "middle";
+
+  const fit = (text: string, max: number) => {
+    if (ctx.measureText(text).width <= max) return text;
+    let cut = text;
+    while (cut.length > 1 && ctx.measureText(`${cut}…`).width > max) cut = cut.slice(0, -1);
+    return `${cut}…`;
+  };
+
+  rows.forEach((row, index) => {
+    const y = pad + index * lineHeight + lineHeight / 2;
+    if (row.rule) {
+      ctx.strokeStyle = "#999999";
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pad, y);
+      ctx.lineTo(width - pad, y);
+      ctx.stroke();
+      return;
+    }
+    ctx.font = `${row.bold ? "600 " : ""}14px ui-sans-serif, system-ui, sans-serif`;
+    if (row.center) {
+      ctx.textAlign = "center";
+      ctx.fillText(fit(row.left, width - pad * 2), width / 2, y);
+      return;
+    }
+    const right = row.right ?? "";
+    const rightWidth = ctx.measureText(right).width;
+    ctx.textAlign = "left";
+    ctx.fillText(fit(row.left, width - pad * 2 - rightWidth - 12), pad, y);
+    ctx.textAlign = "right";
+    ctx.fillText(right, width - pad, y);
+  });
+  return canvas.toDataURL("image/png");
+}
+
 function paymentErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 503) return "Pembayaran online belum tersedia. Silakan bayar tunai di kasir.";
@@ -293,6 +413,7 @@ function TableMenu() {
   const [manualError, setManualError] = useState<string | null>(null);
   // Canvas (not SVG) so the QR can be saved as a PNG that e-wallet apps can scan from the gallery.
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [receiptData, setReceiptData] = useState<PublicOrder | null>(null);
 
   useEffect(() => {
     let ignore = false;
@@ -349,6 +470,30 @@ function TableMenu() {
     }, PAYMENT_POLL_MS);
     return () => clearInterval(timer);
   }, [waitingForPayment, placedId]);
+
+  const needsReceipt = placedId !== null && paid && receiptData?.order.id !== placedId;
+
+  // Once paid, fetch the receipt (method, paid time, change) for the order in the dialog.
+  useEffect(() => {
+    if (!needsReceipt || !placedId) return;
+    let ignore = false;
+    const load = () => {
+      api<PublicOrder>(`/api/public/orders/${placedId}`)
+        .then((res) => {
+          if (!ignore && res.receipt) setReceiptData(res);
+        })
+        .catch(() => {
+          // transient network error: the next tick retries
+        });
+    };
+    const first = setTimeout(load, 0);
+    const timer = setInterval(load, RECEIPT_RETRY_MS);
+    return () => {
+      ignore = true;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [needsReceipt, placedId]);
 
   const placedStatus = placed?.order.status ?? null;
   const trackOrder =
@@ -570,7 +715,18 @@ function TableMenu() {
     setManualError(null);
   }
 
+  function saveReceipt() {
+    if (!receiptData) return;
+    const url = renderReceiptPng(receiptData);
+    if (!url) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Struk-${receiptData.order.invoiceNo}.png`;
+    link.click();
+  }
+
   function closePlaced() {
+    setReceiptData(null);
     setPlaced(null);
     setPayment(null);
     setPaid(false);
@@ -1153,10 +1309,49 @@ function TableMenu() {
               )}
 
               {cancelled ? null : paid ? (
-                <p className="flex items-center justify-center gap-2 rounded-2xl bg-primary-soft p-4 text-sm font-semibold text-primary">
-                  <CircleCheck className="h-5 w-5" aria-hidden="true" />
-                  Pembayaran diterima. Terima kasih!
-                </p>
+                <div className="space-y-3">
+                  <p className="flex items-center justify-center gap-2 rounded-2xl bg-primary-soft p-4 text-sm font-semibold text-primary">
+                    <CircleCheck className="h-5 w-5" aria-hidden="true" />
+                    Pembayaran diterima. Terima kasih!
+                  </p>
+                  {receiptData?.order.id === placed.order.id ? (
+                    <>
+                      <div
+                        aria-label="Struk pembayaran"
+                        className="space-y-1 rounded-2xl border border-dashed border-border bg-background p-4 text-left text-sm"
+                      >
+                        {receiptRows(receiptData).map((row, index) =>
+                          row.rule ? (
+                            <hr key={index} className="my-2 border-dashed border-border" />
+                          ) : (
+                            <p
+                              key={index}
+                              className={`flex gap-3 ${row.center ? "justify-center text-center" : "justify-between"} ${
+                                row.bold ? "font-semibold" : "text-muted"
+                              }`}
+                            >
+                              <span className={row.center ? "" : "min-w-0 truncate"}>{row.left}</span>
+                              {row.right && <span className="shrink-0 tabular-nums">{row.right}</span>}
+                            </p>
+                          ),
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={saveReceipt}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                        Simpan struk
+                      </button>
+                    </>
+                  ) : (
+                    <p className="flex items-center justify-center gap-2 text-xs text-muted">
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      Menyiapkan struk...
+                    </p>
+                  )}
+                </div>
               ) : manualOpen && menu.bankTransfer ? (
                 <div className="space-y-3 rounded-2xl border border-border bg-background p-4 text-left">
                   {manualStatus === "pending" ? (
