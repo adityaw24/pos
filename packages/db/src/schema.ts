@@ -41,7 +41,15 @@ export const orderPaymentStatus = pgEnum("order_payment_status", [
   "paid",
   "refunded",
 ]);
-export const paymentMethod = pgEnum("payment_method", ["cash", "qris", "card_manual"]);
+// bank_transfer = virtual account via the gateway (auto-confirmed);
+// manual_transfer = transfer to the outlet's own account, confirmed by a cashier from the uploaded proof.
+export const paymentMethod = pgEnum("payment_method", [
+  "cash",
+  "qris",
+  "card_manual",
+  "bank_transfer",
+  "manual_transfer",
+]);
 export const paymentStatus = pgEnum("payment_status", [
   "pending",
   "settled",
@@ -61,6 +69,10 @@ export const outlets = pgTable("outlets", {
   serviceChargeBps: integer("service_charge_bps").notNull().default(0),
   // table orders: true = pay before kitchen, false = pay after eating
   payFirst: boolean("pay_first").notNull().default(true),
+  // destination for manual transfers; the option is hidden from customers until all three are set
+  bankName: text("bank_name"),
+  bankAccountNumber: text("bank_account_number"),
+  bankAccountHolder: text("bank_account_holder"),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -352,6 +364,10 @@ export const payments = pgTable(
     // gateway transaction id; unique so duplicate webhooks are idempotent
     providerRef: text("provider_ref").unique(),
     providerPayload: jsonb("provider_payload"),
+    // object key of the manual-transfer proof image in the "uploads" bucket
+    proofKey: text("proof_key"),
+    // gateway payments (QR code, virtual account) stop accepting money after this
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     receivedBy: uuid("received_by").references(() => users.id),
     paidAt: timestamp("paid_at", { withTimezone: true }),
     createdAt: createdAt(),

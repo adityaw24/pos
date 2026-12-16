@@ -22,6 +22,13 @@
       "when": 1797394200308,
       "tag": "0002_illegal_zaladane",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797407125863,
+      "tag": "0003_wide_barracuda",
+      "breakpoints": true
     }
   ]
 }
