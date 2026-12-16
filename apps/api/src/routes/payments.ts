@@ -287,11 +287,16 @@ paymentRoutes.post("/webhooks/xendit", async (c) => {
     await tx.update(payments).set({ status: "settled", paidAt }).where(eq(payments.id, payment.id));
 
     const [order] = await tx
-      .select({ id: orders.id, outletId: orders.outletId, invoiceNo: orders.invoiceNo, total: orders.total, paymentStatus: orders.paymentStatus })
+      .select({ id: orders.id, outletId: orders.outletId, invoiceNo: orders.invoiceNo, total: orders.total, status: orders.status, paymentStatus: orders.paymentStatus })
       .from(orders)
       .where(eq(orders.id, payment.orderId))
       .for("update");
     if (!order) return null;
+    if (order.status === "cancelled") {
+      // Cancelled (and restocked) before the money arrived. Keep the payment settled as a record; refund it manually.
+      console.warn("payment for cancelled order needs refund", { orderId: order.id, paymentId: payment.id });
+      return null;
+    }
     if (order.paymentStatus === "paid") {
       // Customer paid twice (e.g. QR and VA). Money is recorded; the extra payment needs a manual refund.
       console.warn("order already paid, extra payment needs refund", { orderId: order.id, paymentId: payment.id });
