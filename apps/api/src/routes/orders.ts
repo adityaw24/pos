@@ -68,6 +68,17 @@ const cancelInput = z.object({
   reason: z.string().trim().min(1).max(200),
 });
 
+const kitchenStatusInput = z.object({
+  status: z.enum(["preparing", "ready", "served"]),
+});
+
+// Allowed kitchen moves: forward one step, or undo "ready" back to "preparing".
+const KITCHEN_FROM: Record<"preparing" | "ready" | "served", readonly string[]> = {
+  preparing: ["ready"],
+  ready: ["preparing"],
+  served: ["ready"],
+};
+
 const tableOrderInput = z.object({
   token: z.string().regex(/^[A-Za-z0-9_-]{24}$/),
   items: z
@@ -459,6 +470,85 @@ export function createOrderRoutes(publish: Publish) {
       throw err;
     }
   });
+
+  // Kitchen display: orders being cooked or waiting to be served, oldest first, paid or not.
+  routes.get("/kitchen/orders", requireAuth("owner", "admin", "cashier", "kitchen"), async (c) => {
+    const user = c.get("user");
+    const since = new Date(Date.now() - UNPAID_WINDOW_MS);
+    const byStatus = (status: "preparing" | "ready") =>
+      db
+        .select({
+          id: orders.id,
+          invoiceNo: orders.invoiceNo,
+          source: orders.source,
+          status: orders.status,
+          paymentStatus: orders.paymentStatus,
+          customerName: orders.customerName,
+          note: orders.note,
+          createdAt: orders.createdAt,
+          tableName: diningTables.name,
+        })
+        .from(orders)
+        .leftJoin(diningTables, eq(diningTables.id, orders.tableId))
+        .where(
+          and(eq(orders.outletId, user.outletId), eq(orders.status, status), gte(orders.createdAt, since)),
+        );
+
+    const rows = (await Promise.all([byStatus("preparing"), byStatus("ready")]))
+      .flat()
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const items = await Promise.all(
+      rows.map((order) =>
+        db
+          .select({ name: orderItems.productName, qty: orderItems.qty })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, order.id)),
+      ),
+    );
+    return c.json({ orders: rows.map((order, i) => ({ ...order, items: items[i] })) });
+  });
+
+  routes.post(
+    "/orders/:id/status",
+    requireAuth("owner", "admin", "cashier", "kitchen"),
+    async (c) => {
+      const id = idParam.safeParse(c.req.param("id"));
+      if (!id.success) return c.json({ error: "Not found" }, 404);
+      const parsed = kitchenStatusInput.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return c.json({ error: "Invalid input", fields: z.flattenError(parsed.error).fieldErrors }, 400);
+      }
+      const next = parsed.data.status;
+      const user = c.get("user");
+
+      try {
+        const result = await db.transaction(async (tx) => {
+          const [order] = await tx
+            .select({ id: orders.id, invoiceNo: orders.invoiceNo, status: orders.status })
+            .from(orders)
+            .where(and(eq(orders.id, id.data), eq(orders.outletId, user.outletId)))
+            .for("update");
+          if (!order) throw new CheckoutError(404, "Not found");
+          if (!KITCHEN_FROM[next].includes(order.status)) {
+            throw new CheckoutError(409, "Invalid status change");
+          }
+          await tx.update(orders).set({ status: next }).where(eq(orders.id, order.id));
+          return { id: order.id, invoiceNo: order.invoiceNo, status: next };
+        });
+
+        publish(user.outletId, {
+          type: "order.status",
+          orderId: result.id,
+          invoiceNo: result.invoiceNo,
+          status: result.status,
+        });
+        return c.json({ order: result });
+      } catch (err) {
+        if (err instanceof CheckoutError) return c.json({ error: err.message }, err.status);
+        throw err;
+      }
+    },
+  );
 
   routes.get("/orders", requireAuth("owner", "admin", "cashier"), async (c) => {
     const parsed = listQuery.safeParse(c.req.query());
