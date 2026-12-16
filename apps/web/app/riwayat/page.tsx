@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, use, useCallback, useEffect, useRef, useState } from "react";
+import { browser } from "react-dom";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -108,6 +109,22 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function RiwayatPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="flex flex-1 items-center justify-center p-6">
+          <p className="animate-pulse text-sm text-muted">Memuat riwayat...</p>
+        </main>
+      }
+    >
+      <RiwayatContent />
+    </Suspense>
+  );
+}
+
+function RiwayatContent() {
+  // "Today" depends on the visit time, so this page can't be prerendered; render it in the browser only.
+  use(browser("Riwayat defaults to today's date, which is only known at visit time."));
   const router = useRouter();
   const [date, setDate] = useState(todayWib);
   const [reloadKey, setReloadKey] = useState(0);
