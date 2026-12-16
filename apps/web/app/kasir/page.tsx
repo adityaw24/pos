@@ -259,7 +259,7 @@ export default function KasirPage() {
         {visibleProducts.length === 0 ? (
           <p className="text-sm opacity-70">Belum ada produk aktif.</p>
         ) : (
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-3">
             {visibleProducts.map((product) => {
               const inCart = cart[product.id] ?? 0;
               const soldOut = product.trackStock && product.stock - inCart <= 0;
@@ -290,9 +290,11 @@ export default function KasirPage() {
                         </span>
                       )}
                     </span>
-                    <span className="flex flex-col items-start gap-1 p-3">
-                      <span className="font-medium">{product.name}</span>
-                      <span className="text-sm">{formatRupiah(product.price)}</span>
+                    <span className="flex flex-col items-start gap-0.5 p-2">
+                      <span className="line-clamp-2 text-sm font-medium">{product.name}</span>
+                      <span className="text-sm font-semibold tabular-nums">
+                        {formatRupiah(product.price)}
+                      </span>
                       {product.trackStock && (
                         <span className="text-xs opacity-70">
                           {soldOut ? "Habis" : `Stok ${product.stock - inCart}`}
