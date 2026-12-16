@@ -224,7 +224,8 @@ export function createOrderRoutes(publish: Publish) {
             source: "pos",
             shiftId: shift.id,
             cashierId: user.id,
-            status: "paid",
+            // Paid at the counter, but the kitchen still has to make it; same flow as table orders.
+            status: "preparing",
             paymentStatus: "paid",
             subtotal,
             serviceCharge,
