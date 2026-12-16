@@ -100,6 +100,7 @@ const METHOD_LABEL: Record<string, string> = {
   card_manual: "Kartu",
   bank_transfer: "Transfer VA",
   manual_transfer: "Transfer manual",
+  xendit_checkout: "Checkout online",
 };
 
 // Payments that never brought money in are listed muted, so they aren't read as income.

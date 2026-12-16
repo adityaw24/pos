@@ -5,7 +5,9 @@ import {
   Check,
   CircleCheck,
   Copy,
+  CreditCard,
   Download,
+  ExternalLink,
   ImagePlus,
   Landmark,
   LoaderCircle,
@@ -118,9 +120,9 @@ function writeStoredOrders(token: string, orders: StoredOrder[]) {
   }
 }
 
-type PayMethod = "cash" | "qris" | "bank_transfer" | "manual_transfer";
+type PayMethod = "cash" | "qris" | "bank_transfer" | "xendit_checkout" | "manual_transfer";
 // Paid through the gateway (Xendit); manual transfers go through proof upload instead.
-type OnlineMethod = "qris" | "bank_transfer";
+type OnlineMethod = "qris" | "bank_transfer" | "xendit_checkout";
 
 type PaymentSummary = { id: string; method: string; status: string };
 
@@ -142,12 +144,14 @@ type OnlinePayment = {
   qrString?: string;
   bank?: string;
   accountNumber?: string;
+  checkoutUrl?: string;
 };
 
 const PAY_OPTIONS: { id: PayMethod; label: string; hint: string; Icon: typeof Banknote }[] = [
   { id: "cash", label: "Tunai di kasir", hint: "Bayar kapan saja", Icon: Banknote },
   { id: "qris", label: "QRIS", hint: "E-wallet / m-banking", Icon: QrCode },
   { id: "bank_transfer", label: "Transfer VA", hint: "Virtual account bank", Icon: Landmark },
+  { id: "xendit_checkout", label: "E-wallet / kartu", hint: "Halaman Xendit", Icon: CreditCard },
   { id: "manual_transfer", label: "Transfer bank", hint: "Upload bukti", Icon: ImagePlus },
 ];
 
@@ -204,6 +208,7 @@ const RECEIPT_METHOD: Record<string, string> = {
   qris: "QRIS",
   bank_transfer: "Transfer VA",
   manual_transfer: "Transfer bank",
+  xendit_checkout: "Checkout online",
   card_manual: "Kartu",
 };
 
@@ -568,7 +573,7 @@ function TableMenu() {
     try {
       const res = await api<{ payment: OnlinePayment }>(`/api/public/orders/${orderId}/payments`, {
         method: "POST",
-        body: JSON.stringify(method === "qris" ? { method } : { method, bank: selectedBank }),
+        body: JSON.stringify(method === "bank_transfer" ? { method, bank: selectedBank } : { method }),
       });
       setPayment(res.payment);
     } catch (err) {
@@ -748,7 +753,9 @@ function TableMenu() {
       .then((res) => {
         if (res.paymentStatus === "paid") setPaid(true);
         const pending = res.payments.find(
-          (p) => p.status === "pending" && (p.method === "qris" || p.method === "bank_transfer"),
+          (p) =>
+            p.status === "pending" &&
+            (p.method === "qris" || p.method === "bank_transfer" || p.method === "xendit_checkout"),
         );
         if (pending) setPayment(pending as OnlinePayment);
         // Newest first: the latest manual transfer decides whether it's waiting or was rejected.
@@ -801,7 +808,7 @@ function TableMenu() {
       setNote("");
       setSheetOpen(false);
       resetManual();
-      if (payMethod === "qris" || payMethod === "bank_transfer") {
+      if (payMethod === "qris" || payMethod === "bank_transfer" || payMethod === "xendit_checkout") {
         void requestPayment(result.order.id, payMethod, bank);
       } else if (payMethod === "manual_transfer" && menu.bankTransfer) {
         setManualOpen(true);
@@ -1485,6 +1492,24 @@ function TableMenu() {
                         simpan QR lalu pilih gambar dari galeri di aplikasi pembayaran.
                       </p>
                     </>
+                  ) : payment.checkoutUrl ? (
+                    <>
+                      <p className="text-xs text-muted">
+                        Bayar {rupiah.format(payment.amount)} lewat e-wallet atau kartu di halaman Xendit.
+                      </p>
+                      <a
+                        href={payment.checkoutUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover"
+                      >
+                        <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                        Buka halaman pembayaran
+                      </a>
+                      <p className="text-xs text-muted">
+                        Halaman terbuka di tab baru. Setelah bayar, kembali ke tab ini; status lunas muncul otomatis.
+                      </p>
+                    </>
                   ) : (
                     <>
                       <p className="text-xs text-muted">Virtual account {payment.bank}</p>
@@ -1563,6 +1588,14 @@ function TableMenu() {
                     >
                       <Landmark className="h-4 w-4" aria-hidden="true" />
                       VA {bank}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => requestPayment(placed.order.id, "xendit_checkout", bank)}
+                      className="col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                    >
+                      <CreditCard className="h-4 w-4" aria-hidden="true" />
+                      E-wallet / kartu
                     </button>
                     {menu.bankTransfer && (
                       <button
