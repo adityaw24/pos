@@ -8,6 +8,7 @@ import { auth, requireAuth, type AppEnv, type Role } from "./auth";
 import { catalog, setCatalogPublisher } from "./routes/catalog";
 import { createOrderRoutes } from "./routes/orders";
 import { paymentRoutes, setPaymentPublisher } from "./routes/payments";
+import { reportRoutes } from "./routes/reports";
 import { shiftRoutes } from "./routes/shifts";
 import { tableRoutes } from "./routes/tables";
 import { rateLimit } from "./rate-limit";
@@ -123,6 +124,7 @@ app.route("/api", createOrderRoutes(publishToOutlet));
 app.route("/api", shiftRoutes);
 app.route("/api", tableRoutes);
 app.route("/api", paymentRoutes);
+app.route("/api", reportRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 
