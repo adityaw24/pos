@@ -7,6 +7,7 @@ import { auth, requireAuth, type AppEnv, type Role } from "./auth";
 import { catalog, setCatalogPublisher } from "./routes/catalog";
 import { createOrderRoutes } from "./routes/orders";
 import { shiftRoutes } from "./routes/shifts";
+import { rateLimit } from "./rate-limit";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
@@ -84,6 +85,10 @@ app.get("/api/me", requireAuth(), async (c) => {
     outlet: outlet ?? null,
   });
 });
+
+// Write endpoints a (shared) demo cashier can reach; keeps one session from flooding the DB.
+app.post("/api/orders/checkout", rateLimit({ windowMs: 60_000, max: 20 }));
+app.post("/api/shifts/*", rateLimit({ windowMs: 60_000, max: 10 }));
 
 setCatalogPublisher(publishToOutlet);
 app.route("/api", catalog);
