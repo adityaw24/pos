@@ -34,11 +34,18 @@ The demo account is shared by all visitors and is locked down: cashier role only
 - Kitchen display: preparing → ready → served, with paid/unpaid badges
 - Live order status on the customer's phone (kitchen progress, paid, cancelled, rejected proof) and a digital receipt saved as PNG
 - "My orders" list on the customer's phone, restored after a refresh
+- Cashier (POS) orders also go to the kitchen display, already marked paid
+
+**Reports (done)**
+
+- Sales report for owner/admin over any range up to 92 days: revenue, average order, tax and service
+- Revenue per day and busy hours (WIB), payment method and order source breakdown, top 10 products
+- "Needs refund" list for money received on cancelled orders or paid twice, and a warning for paid orders without a payment record
 
 **Planned**
 
-- Sales reports
 - One bill for a whole table
+- Kitchen routing per category (drinks vs food), skipping the kitchen for items that need no preparation
 
 ## Architecture
 
@@ -64,7 +71,7 @@ api.pos.wisnuaditya.id  ──▶ Railway  : Hono on Bun + WebSocket
 
 ```
 apps/
-  web/        Next.js app (login, /kasir, /kelola, /riwayat, /meja, /dapur, public menu /m/[token])
+  web/        Next.js app (login, /kasir, /kelola, /riwayat, /laporan, /meja, /dapur, public menu /m/[token])
   api/        Hono API, auth, WebSocket, seed scripts
 packages/
   db/         Drizzle schema, client, migrations
@@ -84,7 +91,7 @@ All business logic lives in the API. The frontend never talks to the database.
 - **WebSocket security.** The upgrade checks the `Origin` header (prevents cross-site WebSocket hijacking) and the session; each client only joins its own outlet channel.
 - **Safe image uploads.** File type is detected from magic bytes, not the file name (SVG is rejected), size is limited to 5 MB, and the bucket is private with short-lived presigned URLs.
 - **Cookies across subdomains.** Web and API share the parent domain `pos.wisnuaditya.id`, so the session cookie is `HttpOnly`, `Secure`, `SameSite=Lax`.
-- **Payments are only settled by verified webhooks.** The browser never marks an order paid. Webhooks must carry the Xendit callback token, the amount and currency must match the stored payment, and only `pending` payments can change, so retried webhooks are harmless. A late payment for a cancelled or already-paid order is recorded and logged for refund instead of changing the order.
+- **Payments are only settled by verified webhooks.** The browser never marks an order paid. Webhooks must carry the Xendit callback token, the amount and currency must match the stored payment, and only `pending` payments can change, so retried webhooks are harmless. A late payment for a cancelled or already-paid order is recorded instead of changing the order, and shows up in the sales report's refund list.
 - **Kitchen and payment are independent.** `orders.status` tracks the kitchen (`preparing → ready → served`) and `orders.payment_status` tracks money, so food is never blocked by a slow payment. Stock is taken when the order is placed and returned if it is cancelled.
 - **Public endpoints are narrow.** Table menus are reached by a random 24-character token, never a table id. Public responses leave out stock, SKU and barcode, and are rate limited per IP. A customer's order id is the key to its status, payments and live socket.
 - **Customer WebSocket without login.** `/ws/public?order=<id>` checks the origin, only accepts table QR orders and caps connections per IP. It forwards only the event type and kitchen status; the phone then refetches from the public API.
