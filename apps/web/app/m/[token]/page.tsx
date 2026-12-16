@@ -26,6 +26,7 @@ import Image from "next/image";
 import { useParams } from "next/navigation";
 import { QRCodeCanvas } from "qrcode.react";
 import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { Select } from "@/components/select";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -1059,7 +1060,7 @@ function TableMenu() {
           aria-modal="true"
           aria-labelledby="checkout-title"
           onKeyDown={(event) => {
-            if (event.key === "Escape") closeSheet();
+            if (event.key === "Escape" && !event.defaultPrevented) closeSheet();
           }}
           className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
         >
@@ -1211,18 +1212,13 @@ function TableMenu() {
                     <label htmlFor="va-bank" className="block text-xs font-medium text-muted">
                       Bank
                     </label>
-                    <select
+                    <Select
                       id="va-bank"
                       value={bank}
-                      onChange={(e) => setBank(e.target.value as Bank)}
-                      className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
-                    >
-                      {BANKS.map((code) => (
-                        <option key={code} value={code}>
-                          {code}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={(value) => setBank(value as Bank)}
+                      options={BANKS.map((code) => ({ value: code, label: code }))}
+                      className="text-sm"
+                    />
                   </div>
                 )}
               </fieldset>
@@ -1675,18 +1671,13 @@ function TableMenu() {
                   <label htmlFor="va-bank-later" className="sr-only">
                     Bank virtual account
                   </label>
-                  <select
+                  <Select
                     id="va-bank-later"
                     value={bank}
-                    onChange={(e) => setBank(e.target.value as Bank)}
-                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
-                  >
-                    {BANKS.map((code) => (
-                      <option key={code} value={code}>
-                        Bank {code}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(value) => setBank(value as Bank)}
+                    options={BANKS.map((code) => ({ value: code, label: `Bank ${code}` }))}
+                    className="text-sm"
+                  />
                   <p className="text-xs text-muted">Atau bayar tunai di kasir dengan menunjukkan nomor pesanan di atas.</p>
                 </div>
               )}
