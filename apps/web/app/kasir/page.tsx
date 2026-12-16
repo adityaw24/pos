@@ -1,10 +1,21 @@
 "use client";
 
-import { Minus, Plus, Trash2 } from "lucide-react";
+import {
+  Banknote,
+  CircleCheck,
+  LogOut,
+  Minus,
+  Plus,
+  ShoppingBag,
+  SlidersHorizontal,
+  Store,
+  Trash2,
+} from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { useOutletSocket } from "@/hooks/use-outlet-socket";
 import { api, ApiError } from "@/lib/api";
 
@@ -50,6 +61,7 @@ const rupiah = new Intl.NumberFormat("id-ID", {
 const formatRupiah = (value: number) => rupiah.format(value);
 
 const QUICK_CASH = [20_000, 50_000, 100_000];
+const LOW_STOCK = 5;
 
 export default function KasirPage() {
   const router = useRouter();
@@ -131,6 +143,8 @@ export default function KasirPage() {
   const total = subtotal + serviceCharge + tax;
   const cash = Number(cashInput) || 0;
   const canPay = cartLines.length > 0 && cash >= total && !pending;
+  const itemCount = cartLines.reduce((sum, line) => sum + line.qty, 0);
+  const taxPercent = (me?.outlet?.taxRateBps ?? 0) / 100;
 
   function setQty(product: Product, qty: number) {
     const max = product.trackStock ? product.stock : 999;
@@ -179,20 +193,22 @@ export default function KasirPage() {
 
   if (loadError) {
     return (
-      <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-        <p role="alert" className="text-red-600">
-          {loadError}
-        </p>
-        <button
-          type="button"
-          onClick={() => {
-            setLoadError(null);
-            loadAll();
-          }}
-          className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
-        >
-          Coba lagi
-        </button>
+      <main className="flex flex-1 items-center justify-center p-6">
+        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
+          <p role="alert" className="text-sm font-medium text-danger">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError(null);
+              loadAll();
+            }}
+            className="w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+          >
+            Coba lagi
+          </button>
+        </div>
       </main>
     );
   }
@@ -200,274 +216,405 @@ export default function KasirPage() {
   if (!me) {
     return (
       <main className="flex flex-1 items-center justify-center p-6">
-        <p>Memuat...</p>
+        <p className="animate-pulse text-sm text-muted">Memuat kasir...</p>
       </main>
     );
   }
 
+  const canManage = me.role === "owner" || me.role === "admin";
+
   return (
-    <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
-      <section className="flex-1 space-y-4 p-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold">{me.outlet?.name ?? "Kasir"}</h1>
-            <p className="flex items-center gap-2 text-sm opacity-70">
+    <div className="flex min-h-dvh flex-1 flex-col lg:h-dvh">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-surface/85 px-4 py-3 backdrop-blur sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+            <Store className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold leading-tight">
+              {me.outlet?.name ?? "Kasir"}
+            </h1>
+            <p className="flex items-center gap-1.5 text-xs text-muted">
               <span
-                className={`h-2 w-2 rounded-full ${realtime ? "bg-green-500" : "bg-yellow-500"}`}
+                className={`h-2 w-2 shrink-0 rounded-full ${realtime ? "bg-primary" : "animate-pulse bg-warning"}`}
+                title={realtime ? "Realtime terhubung" : "Menghubungkan realtime"}
                 aria-hidden="true"
               />
-              {me.name} · {me.role}
+              <span className="sr-only">
+                {realtime ? "Realtime terhubung." : "Menghubungkan realtime."}
+              </span>
+              <span className="truncate">
+                {me.name} · <span className="capitalize">{me.role}</span>
+              </span>
             </p>
           </div>
-          <div className="flex gap-2">
-            {(me.role === "owner" || me.role === "admin") && (
-              <Link
-                href="/kelola"
-                className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
-              >
-                Kelola produk
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <ThemeToggle />
+          {canManage && (
+            <Link
+              href="/kelola"
+              aria-label="Kelola produk"
+              className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
             >
-              Keluar
-            </button>
-          </div>
-        </header>
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden md:inline">Kelola produk</span>
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={handleLogout}
+            aria-label="Keluar"
+            className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-danger-soft hover:text-danger"
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden md:inline">Keluar</span>
+          </button>
+        </div>
+      </header>
 
-        <nav className="flex flex-wrap gap-2" aria-label="Kategori">
-          {[{ id: "all", name: "Semua" }, ...categories].map((category) => (
-            <button
-              key={category.id}
-              type="button"
-              onClick={() => setActiveCategory(category.id)}
-              aria-pressed={activeCategory === category.id}
-              className={`rounded-full border px-3 py-1 text-sm ${
-                activeCategory === category.id
-                  ? "border-transparent bg-black text-white dark:bg-white dark:text-black"
-                  : "border-black/15 dark:border-white/20"
-              }`}
-            >
-              {category.name}
-            </button>
-          ))}
-        </nav>
-
-        {visibleProducts.length === 0 ? (
-          <p className="text-sm opacity-70">Belum ada produk aktif.</p>
-        ) : (
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-3">
-            {visibleProducts.map((product) => {
-              const inCart = cart[product.id] ?? 0;
-              const soldOut = product.trackStock && product.stock - inCart <= 0;
+      <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <section className="min-h-0 flex-1 space-y-5 p-4 sm:p-6 lg:overflow-y-auto">
+          <nav
+            className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6"
+            aria-label="Kategori"
+          >
+            {[{ id: "all", name: "Semua" }, ...categories].map((category) => {
+              const active = activeCategory === category.id;
               return (
-                <li key={product.id}>
-                  <button
-                    type="button"
-                    onClick={() => setQty(product, inCart + 1)}
-                    disabled={soldOut}
-                    className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-black/10 text-left hover:border-black/30 disabled:opacity-40 dark:border-white/15 dark:hover:border-white/40"
+                <button
+                  key={category.id}
+                  type="button"
+                  onClick={() => setActiveCategory(category.id)}
+                  aria-pressed={active}
+                  className={`shrink-0 whitespace-nowrap rounded-full border px-4 py-1.5 text-sm font-medium transition-colors ${
+                    active
+                      ? "border-transparent bg-primary text-primary-foreground shadow-sm"
+                      : "border-border bg-surface text-muted hover:border-primary/40 hover:text-foreground"
+                  }`}
+                >
+                  {category.name}
+                </button>
+              );
+            })}
+          </nav>
+
+          {visibleProducts.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border p-10 text-center">
+              <ShoppingBag className="h-8 w-8 text-muted" aria-hidden="true" />
+              <p className="text-sm text-muted">Belum ada produk aktif di kategori ini.</p>
+            </div>
+          ) : (
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3 sm:gap-4">
+              {visibleProducts.map((product) => {
+                const inCart = cart[product.id] ?? 0;
+                const remaining = product.stock - inCart;
+                const soldOut = product.trackStock && remaining <= 0;
+                const lowStock = product.trackStock && !soldOut && remaining <= LOW_STOCK;
+                return (
+                  <li key={product.id}>
+                    <button
+                      type="button"
+                      onClick={() => setQty(product, inCart + 1)}
+                      disabled={soldOut}
+                      aria-label={`Tambah ${product.name}${inCart > 0 ? `, ${inCart} di keranjang` : ""}`}
+                      className={`group relative flex h-full w-full flex-col overflow-hidden rounded-2xl border bg-surface text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-0 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 ${
+                        inCart > 0
+                          ? "border-primary ring-1 ring-primary"
+                          : "border-border hover:border-primary/50"
+                      }`}
+                    >
+                      <span className="relative block aspect-[4/3] w-full overflow-hidden bg-surface-2">
+                        {product.imageUrl ? (
+                          <Image
+                            src={product.imageUrl}
+                            alt=""
+                            width={320}
+                            height={240}
+                            unoptimized
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <span
+                            className="flex h-full items-center justify-center bg-gradient-to-br from-primary-soft to-surface-2 text-4xl font-bold text-primary"
+                            aria-hidden="true"
+                          >
+                            {product.name.charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        {(soldOut || lowStock) && (
+                          <span
+                            className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[11px] font-semibold text-surface shadow-sm ${
+                              soldOut ? "bg-danger" : "bg-warning"
+                            }`}
+                          >
+                            {soldOut ? "Habis" : `Sisa ${remaining}`}
+                          </span>
+                        )}
+                        {inCart > 0 && (
+                          <span className="absolute right-2 top-2 flex h-7 min-w-7 items-center justify-center rounded-full bg-primary px-2 text-xs font-bold text-primary-foreground shadow-md tabular-nums">
+                            {inCart}
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex flex-1 flex-col gap-1 p-3">
+                        <span className="line-clamp-2 text-sm font-medium leading-snug">
+                          {product.name}
+                        </span>
+                        <span className="mt-auto flex items-end justify-between gap-2">
+                          <span className="text-base font-semibold text-primary tabular-nums">
+                            {formatRupiah(product.price)}
+                          </span>
+                          {product.trackStock && !soldOut && !lowStock && (
+                            <span className="text-xs text-muted tabular-nums">Stok {remaining}</span>
+                          )}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <aside
+          id="keranjang"
+          aria-label="Keranjang"
+          className="flex w-full flex-col border-t border-border bg-surface lg:w-[400px] lg:shrink-0 lg:border-l lg:border-t-0 xl:w-[440px]"
+        >
+          <div className="flex items-center justify-between border-b border-border px-4 py-4 sm:px-6">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <ShoppingBag className="h-5 w-5 text-primary" aria-hidden="true" />
+              Keranjang
+            </h2>
+            {itemCount > 0 && (
+              <span className="rounded-full bg-primary-soft px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
+                {itemCount} item
+              </span>
+            )}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+            {cartLines.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 py-10 text-center">
+                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-2">
+                  <ShoppingBag className="h-6 w-6 text-muted" aria-hidden="true" />
+                </span>
+                <p className="text-sm text-muted">Pilih produk untuk mulai transaksi.</p>
+              </div>
+            ) : (
+              <ul className="space-y-2">
+                {cartLines.map(({ product, qty }) => (
+                  <li
+                    key={product.id}
+                    className="flex items-center gap-3 rounded-xl border border-border bg-background p-2.5"
                   >
-                    <span className="block aspect-[4/3] w-full bg-black/5 dark:bg-white/10">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-2 text-sm font-bold text-primary">
                       {product.imageUrl ? (
                         <Image
                           src={product.imageUrl}
                           alt=""
-                          width={320}
-                          height={240}
+                          width={44}
+                          height={44}
                           unoptimized
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <span
-                          className="flex h-full items-center justify-center text-2xl font-semibold opacity-30"
-                          aria-hidden="true"
-                        >
-                          {product.name.charAt(0).toUpperCase()}
-                        </span>
+                        <span aria-hidden="true">{product.name.charAt(0).toUpperCase()}</span>
                       )}
                     </span>
-                    <span className="flex flex-col items-start gap-0.5 p-2">
-                      <span className="line-clamp-2 text-sm font-medium">{product.name}</span>
-                      <span className="text-sm font-semibold tabular-nums">
-                        {formatRupiah(product.price)}
-                      </span>
-                      {product.trackStock && (
-                        <span className="text-xs opacity-70">
-                          {soldOut ? "Habis" : `Stok ${product.stock - inCart}`}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{product.name}</p>
+                      <p className="text-xs text-muted tabular-nums">
+                        {formatRupiah(product.price * qty)}
+                      </p>
+                    </div>
+                    <div className="flex items-center rounded-lg border border-border bg-surface">
+                      <button
+                        type="button"
+                        onClick={() => setQty(product, qty - 1)}
+                        aria-label={`Kurangi ${product.name}`}
+                        className="rounded-l-lg p-1.5 transition-colors hover:bg-surface-2"
+                      >
+                        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <span className="w-7 text-center text-sm font-semibold tabular-nums">{qty}</span>
+                      <button
+                        type="button"
+                        onClick={() => setQty(product, qty + 1)}
+                        disabled={product.trackStock && qty >= product.stock}
+                        aria-label={`Tambah ${product.name}`}
+                        className="rounded-r-lg p-1.5 transition-colors hover:bg-surface-2 disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQty(product, 0)}
+                      aria-label={`Hapus ${product.name}`}
+                      className="rounded-lg p-1.5 text-muted transition-colors hover:bg-danger-soft hover:text-danger"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
-      <aside className="flex w-full flex-col gap-4 border-t border-black/10 p-4 lg:w-96 lg:border-t-0 lg:border-l dark:border-white/15">
-        <h2 className="font-semibold">Keranjang</h2>
-
-        {cartLines.length === 0 ? (
-          <p className="text-sm opacity-70">Pilih produk untuk mulai transaksi.</p>
-        ) : (
-          <ul className="space-y-2">
-            {cartLines.map(({ product, qty }) => (
-              <li key={product.id} className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{product.name}</p>
-                  <p className="text-xs opacity-70">{formatRupiah(product.price * qty)}</p>
+          <div className="space-y-4 border-t border-border px-4 pb-24 pt-4 sm:px-6 lg:pb-6">
+            <dl className="space-y-1.5 text-sm tabular-nums">
+              <div className="flex justify-between text-muted">
+                <dt>Subtotal</dt>
+                <dd>{formatRupiah(subtotal)}</dd>
+              </div>
+              {serviceCharge > 0 && (
+                <div className="flex justify-between text-muted">
+                  <dt>Service</dt>
+                  <dd>{formatRupiah(serviceCharge)}</dd>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setQty(product, qty - 1)}
-                  aria-label={`Kurangi ${product.name}`}
-                  className="rounded border border-black/15 p-1 dark:border-white/20"
-                >
-                  <Minus className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <span className="w-6 text-center text-sm tabular-nums">{qty}</span>
-                <button
-                  type="button"
-                  onClick={() => setQty(product, qty + 1)}
-                  disabled={product.trackStock && qty >= product.stock}
-                  aria-label={`Tambah ${product.name}`}
-                  className="rounded border border-black/15 p-1 disabled:opacity-40 dark:border-white/20"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQty(product, 0)}
-                  aria-label={`Hapus ${product.name}`}
-                  className="p-1 opacity-70 hover:opacity-100"
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+              )}
+              <div className="flex justify-between text-muted">
+                <dt>Pajak{taxPercent > 0 ? ` (${taxPercent}%)` : ""}</dt>
+                <dd>{formatRupiah(tax)}</dd>
+              </div>
+              <div className="flex items-baseline justify-between pt-1">
+                <dt className="font-semibold">Total</dt>
+                <dd className="text-2xl font-bold tracking-tight">{formatRupiah(total)}</dd>
+              </div>
+            </dl>
 
-        <dl className="space-y-1 border-t border-black/10 pt-3 text-sm tabular-nums dark:border-white/15">
-          <div className="flex justify-between">
-            <dt>Subtotal</dt>
-            <dd>{formatRupiah(subtotal)}</dd>
-          </div>
-          {serviceCharge > 0 && (
-            <div className="flex justify-between">
-              <dt>Service</dt>
-              <dd>{formatRupiah(serviceCharge)}</dd>
+            <div className="space-y-2">
+              <label htmlFor="cash" className="block text-sm font-medium">
+                Uang diterima (tunai)
+              </label>
+              <div className="flex items-center rounded-xl border border-border bg-background px-3 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+                <span className="text-sm text-muted" aria-hidden="true">
+                  Rp
+                </span>
+                <input
+                  id="cash"
+                  inputMode="numeric"
+                  value={cashInput}
+                  onChange={(event) =>
+                    setCashInput(event.target.value.replace(/\D/g, "").slice(0, 10))
+                  }
+                  placeholder="0"
+                  className="w-full bg-transparent px-2 py-2.5 text-lg font-semibold tabular-nums outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCashInput(String(total))}
+                  disabled={total === 0}
+                  className="rounded-lg border border-primary/40 bg-primary-soft px-2 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary disabled:opacity-40"
+                >
+                  Uang pas
+                </button>
+                {QUICK_CASH.map((amount) => (
+                  <button
+                    key={amount}
+                    type="button"
+                    onClick={() => setCashInput(String(amount))}
+                    className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium tabular-nums transition-colors hover:border-primary/50 hover:bg-surface-2"
+                  >
+                    {amount / 1000}rb
+                  </button>
+                ))}
+              </div>
+              {cartLines.length > 0 && cash > 0 && (
+                <p
+                  className={`flex justify-between rounded-lg px-3 py-2 text-sm font-semibold tabular-nums ${
+                    cash >= total ? "bg-primary-soft text-primary" : "bg-warning-soft text-warning"
+                  }`}
+                >
+                  <span>{cash >= total ? "Kembalian" : "Kurang"}</span>
+                  <span>{formatRupiah(Math.abs(cash - total))}</span>
+                </p>
+              )}
             </div>
-          )}
-          <div className="flex justify-between">
-            <dt>Pajak</dt>
-            <dd>{formatRupiah(tax)}</dd>
-          </div>
-          <div className="flex justify-between text-base font-semibold">
-            <dt>Total</dt>
-            <dd>{formatRupiah(total)}</dd>
-          </div>
-        </dl>
 
-        <div className="space-y-2">
-          <label htmlFor="cash" className="block text-sm">
-            Uang diterima (tunai)
-          </label>
-          <input
-            id="cash"
-            inputMode="numeric"
-            value={cashInput}
-            onChange={(event) => setCashInput(event.target.value.replace(/\D/g, "").slice(0, 10))}
-            placeholder="0"
-            className="w-full rounded-md border border-black/15 bg-transparent px-3 py-2 tabular-nums dark:border-white/20"
-          />
-          <div className="flex flex-wrap gap-2">
+            {error && (
+              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                {error}
+              </p>
+            )}
+
             <button
               type="button"
-              onClick={() => setCashInput(String(total))}
-              disabled={total === 0}
-              className="rounded-md border border-black/15 px-2 py-1 text-sm disabled:opacity-40 dark:border-white/20"
+              onClick={handlePay}
+              disabled={!canPay}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3.5 text-base font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
             >
-              Uang pas
+              <Banknote className="h-5 w-5" aria-hidden="true" />
+              {pending ? "Memproses..." : `Bayar ${formatRupiah(total)}`}
             </button>
-            {QUICK_CASH.map((amount) => (
-              <button
-                key={amount}
-                type="button"
-                onClick={() => setCashInput(String(amount))}
-                className="rounded-md border border-black/15 px-2 py-1 text-sm dark:border-white/20"
-              >
-                {formatRupiah(amount)}
-              </button>
-            ))}
           </div>
-          {cartLines.length > 0 && cash > 0 && (
-            <p className="text-sm tabular-nums">
-              {cash >= total
-                ? `Kembalian ${formatRupiah(cash - total)}`
-                : `Kurang ${formatRupiah(total - cash)}`}
-            </p>
-          )}
-        </div>
+        </aside>
+      </main>
 
-        {error && (
-          <p role="alert" className="text-sm text-red-600">
-            {error}
-          </p>
-        )}
-
-        <button
-          type="button"
-          onClick={handlePay}
-          disabled={!canPay}
-          className="rounded-md bg-black px-3 py-3 font-medium text-white disabled:opacity-40 dark:bg-white dark:text-black"
+      {cartLines.length > 0 && (
+        <a
+          href="#keranjang"
+          className="fixed inset-x-4 bottom-4 z-30 flex items-center justify-between rounded-2xl bg-primary px-5 py-3.5 text-primary-foreground shadow-xl shadow-primary/30 lg:hidden"
         >
-          {pending ? "Memproses..." : `Bayar ${formatRupiah(total)}`}
-        </button>
-      </aside>
+          <span className="flex items-center gap-2 text-sm font-semibold">
+            <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+            {itemCount} item
+          </span>
+          <span className="text-base font-bold tabular-nums">{formatRupiah(total)}</span>
+        </a>
+      )}
 
       {receipt && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="receipt-title"
-          className="fixed inset-0 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-sm space-y-4 rounded-xl bg-[var(--background)] p-6 shadow-lg">
-            <h2 id="receipt-title" className="text-lg font-semibold">
-              Pembayaran berhasil
-            </h2>
-            <p className="font-mono text-sm">{receipt.order.invoiceNo}</p>
-            <dl className="space-y-1 text-sm tabular-nums">
-              <div className="flex justify-between">
+          <div className="w-full max-w-sm space-y-5 rounded-3xl border border-border bg-surface p-6 text-center shadow-2xl">
+            <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-primary-soft">
+              <CircleCheck className="h-9 w-9 text-primary" aria-hidden="true" />
+            </span>
+            <div className="space-y-1">
+              <h2 id="receipt-title" className="text-lg font-semibold">
+                Pembayaran berhasil
+              </h2>
+              <p className="inline-block rounded-md bg-surface-2 px-2 py-0.5 font-mono text-xs text-muted">
+                {receipt.order.invoiceNo}
+              </p>
+            </div>
+            <dl className="space-y-1.5 rounded-2xl bg-background p-4 text-sm tabular-nums">
+              <div className="flex justify-between text-muted">
                 <dt>Total</dt>
                 <dd>{formatRupiah(receipt.order.total)}</dd>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between text-muted">
                 <dt>Tunai</dt>
                 <dd>{formatRupiah(receipt.payment.cashReceived)}</dd>
               </div>
-              <div className="flex justify-between text-xl font-semibold">
-                <dt>Kembalian</dt>
-                <dd>{formatRupiah(receipt.payment.changeAmount)}</dd>
+              <div className="flex items-baseline justify-between border-t border-border pt-2">
+                <dt className="font-semibold">Kembalian</dt>
+                <dd className="text-3xl font-bold text-primary">
+                  {formatRupiah(receipt.payment.changeAmount)}
+                </dd>
               </div>
             </dl>
             <button
               type="button"
               onClick={() => setReceipt(null)}
               autoFocus
-              className="w-full rounded-md bg-black px-3 py-2 font-medium text-white dark:bg-white dark:text-black"
+              className="w-full rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover"
             >
               Transaksi baru
             </button>
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }
