@@ -3,6 +3,9 @@
 import {
   Banknote,
   CircleCheck,
+  Clock,
+  LoaderCircle,
+  LockKeyhole,
   LogOut,
   Minus,
   Plus,
@@ -10,6 +13,8 @@ import {
   SlidersHorizontal,
   Store,
   Trash2,
+  Wallet,
+  X,
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -52,6 +57,26 @@ type CheckoutResult = {
   payment: { cashReceived: number; changeAmount: number };
 };
 
+type Shift = {
+  id: string;
+  openingCash: number;
+  expectedCash: number | null;
+  closingCash: number | null;
+  openedAt: string;
+  closedAt: string | null;
+};
+
+type ShiftSummary = {
+  orderCount: number;
+  cashSales: number;
+  expectedCash: number;
+  difference?: number;
+};
+
+type ShiftState = { shift: Shift | null; summary?: ShiftSummary };
+
+const clock = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" });
+
 const rupiah = new Intl.NumberFormat("id-ID", {
   style: "currency",
   currency: "IDR",
@@ -76,6 +101,13 @@ export default function KasirPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<CheckoutResult | null>(null);
   const [realtime, setRealtime] = useState(false);
+  const [shiftState, setShiftState] = useState<ShiftState | null>(null);
+  const [openingInput, setOpeningInput] = useState("");
+  const [closingInput, setClosingInput] = useState("");
+  const [shiftPending, setShiftPending] = useState(false);
+  const [shiftError, setShiftError] = useState<string | null>(null);
+  const [closeDialog, setCloseDialog] = useState(false);
+  const [closedResult, setClosedResult] = useState<ShiftState | null>(null);
 
   const handleAuthError = useCallback(
     (err: unknown) => {
@@ -96,16 +128,26 @@ export default function KasirPage() {
       });
   }, [handleAuthError]);
 
+  const loadShift = useCallback(() => {
+    api<ShiftState>("/api/shifts/current")
+      .then(setShiftState)
+      .catch((err: unknown) => {
+        if (!handleAuthError(err)) setShiftError("Gagal memuat status shift.");
+      });
+  }, [handleAuthError]);
+
   const loadAll = useCallback(() => {
     Promise.all([
       api<Me>("/api/me"),
       api<Category[]>("/api/categories"),
       api<Product[]>("/api/products"),
+      api<ShiftState>("/api/shifts/current"),
     ])
-      .then(([meData, categoryData, productData]) => {
+      .then(([meData, categoryData, productData, shiftData]) => {
         setMe(meData);
         setCategories(categoryData);
         setProducts(productData);
+        setShiftState(shiftData);
       })
       .catch((err: unknown) => {
         if (!handleAuthError(err)) setLoadError("Gagal memuat data kasir.");
@@ -142,7 +184,10 @@ export default function KasirPage() {
   const tax = Math.round(((subtotal + serviceCharge) * (me?.outlet?.taxRateBps ?? 0)) / 10_000);
   const total = subtotal + serviceCharge + tax;
   const cash = Number(cashInput) || 0;
-  const canPay = cartLines.length > 0 && cash >= total && !pending;
+  const shift = shiftState?.shift ?? null;
+  const canPay = shift !== null && cartLines.length > 0 && cash >= total && !pending;
+  const counted = Number(closingInput) || 0;
+  const expectedCash = shiftState?.summary?.expectedCash ?? 0;
   const itemCount = cartLines.reduce((sum, line) => sum + line.qty, 0);
   const taxPercent = (me?.outlet?.taxRateBps ?? 0) / 100;
 
@@ -174,7 +219,9 @@ export default function KasirPage() {
       setCashInput("");
     } catch (err) {
       if (!handleAuthError(err)) {
-        if (err instanceof ApiError && err.status === 409) {
+        if (err instanceof ApiError && err.status === 409 && err.message === "Open a shift first") {
+          setError("Shift belum dibuka. Buka shift dulu sebelum menerima pembayaran.");
+        } else if (err instanceof ApiError && err.status === 409) {
           setError("Stok tidak mencukupi. Daftar produk sudah diperbarui, cek keranjang.");
         } else {
           setError(err instanceof ApiError ? err.message : "Pembayaran gagal. Coba lagi.");
@@ -183,6 +230,66 @@ export default function KasirPage() {
     } finally {
       setPending(false);
       loadProducts();
+      loadShift();
+    }
+  }
+
+  async function handleOpenShift() {
+    setShiftPending(true);
+    setShiftError(null);
+    try {
+      const result = await api<ShiftState>("/api/shifts/open", {
+        method: "POST",
+        body: JSON.stringify({ openingCash: Number(openingInput) || 0 }),
+      });
+      setShiftState(result);
+      setOpeningInput("");
+      setError(null);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) loadShift();
+      else setShiftError("Gagal membuka shift. Coba lagi.");
+    } finally {
+      setShiftPending(false);
+    }
+  }
+
+  function openCloseDialog() {
+    setClosingInput("");
+    setClosedResult(null);
+    setShiftError(null);
+    setCloseDialog(true);
+    loadShift();
+  }
+
+  function dismissCloseDialog() {
+    if (shiftPending) return;
+    setCloseDialog(false);
+    setClosedResult(null);
+  }
+
+  async function handleCloseShift() {
+    if (closingInput === "") return;
+    setShiftPending(true);
+    setShiftError(null);
+    try {
+      const result = await api<ShiftState>("/api/shifts/close", {
+        method: "POST",
+        body: JSON.stringify({ closingCash: counted }),
+      });
+      setClosedResult(result);
+      setShiftState({ shift: null });
+      setCashInput("");
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        setShiftError("Shift ini sudah ditutup.");
+        loadShift();
+      } else {
+        setShiftError("Gagal menutup shift. Coba lagi.");
+      }
+    } finally {
+      setShiftPending(false);
     }
   }
 
@@ -250,6 +357,18 @@ export default function KasirPage() {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {shift && (
+            <button
+              type="button"
+              onClick={openCloseDialog}
+              aria-label={`Shift sejak ${clock.format(new Date(shift.openedAt))}. Tutup shift`}
+              className="inline-flex items-center gap-2 rounded-xl border border-primary/30 bg-primary-soft px-3 py-2 text-sm font-medium text-primary transition-colors hover:border-primary"
+            >
+              <Clock className="h-4 w-4" aria-hidden="true" />
+              <span className="tabular-nums">{clock.format(new Date(shift.openedAt))}</span>
+              <span className="hidden lg:inline">· Tutup shift</span>
+            </button>
+          )}
           <ThemeToggle />
           {canManage && (
             <Link
@@ -486,6 +605,63 @@ export default function KasirPage() {
               </div>
             </dl>
 
+            {shiftState && !shift ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleOpenShift();
+                }}
+                className="space-y-3 rounded-2xl border border-primary/30 bg-primary-soft/50 p-4"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+                    <Wallet className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <p className="font-semibold">Buka shift dulu</p>
+                    <p className="text-xs text-muted">
+                      Hitung uang modal di laci, lalu buka shift untuk mulai menerima pembayaran.
+                    </p>
+                  </div>
+                </div>
+                <label htmlFor="opening-cash" className="block text-sm font-medium">
+                  Modal awal di laci
+                </label>
+                <div className="flex items-center rounded-xl border border-border bg-surface px-3 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+                  <span className="text-sm text-muted" aria-hidden="true">
+                    Rp
+                  </span>
+                  <input
+                    id="opening-cash"
+                    inputMode="numeric"
+                    value={openingInput}
+                    onChange={(event) =>
+                      setOpeningInput(event.target.value.replace(/\D/g, "").slice(0, 10))
+                    }
+                    placeholder="0"
+                    className="w-full bg-transparent px-2 py-2.5 text-lg font-semibold tabular-nums outline-none"
+                  />
+                </div>
+                {shiftError && (
+                  <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                    {shiftError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={shiftPending}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover disabled:opacity-60"
+                >
+                  {shiftPending ? (
+                    <LoaderCircle className="h-5 w-5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Clock className="h-5 w-5" aria-hidden="true" />
+                  )}
+                  Buka shift
+                </button>
+              </form>
+            ) : (
+              <>
             <div className="space-y-2">
               <label htmlFor="cash" className="block text-sm font-medium">
                 Uang diterima (tunai)
@@ -552,6 +728,8 @@ export default function KasirPage() {
               <Banknote className="h-5 w-5" aria-hidden="true" />
               {pending ? "Memproses..." : `Bayar ${formatRupiah(total)}`}
             </button>
+              </>
+            )}
           </div>
         </aside>
       </main>
@@ -567,6 +745,129 @@ export default function KasirPage() {
           </span>
           <span className="text-base font-bold tabular-nums">{formatRupiah(total)}</span>
         </a>
+      )}
+
+      {closeDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="close-shift-title"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") dismissCloseDialog();
+          }}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm space-y-5 rounded-3xl border border-border bg-surface p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 id="close-shift-title" className="flex items-center gap-2 text-lg font-semibold">
+                <LockKeyhole className="h-5 w-5 text-primary" aria-hidden="true" />
+                {closedResult ? "Shift ditutup" : "Tutup shift"}
+              </h2>
+              <button
+                type="button"
+                onClick={dismissCloseDialog}
+                disabled={shiftPending}
+                aria-label="Tutup"
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-40"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {(() => {
+              const summary = closedResult?.summary ?? shiftState?.summary;
+              const openingCash = (closedResult?.shift ?? shift)?.openingCash ?? 0;
+              const difference = closedResult?.summary?.difference ?? counted - expectedCash;
+              const showDifference = closedResult !== null || closingInput !== "";
+              return (
+                <>
+                  <dl className="space-y-1.5 rounded-2xl bg-background p-4 text-sm tabular-nums">
+                    <div className="flex justify-between text-muted">
+                      <dt>Modal awal</dt>
+                      <dd>{formatRupiah(openingCash)}</dd>
+                    </div>
+                    <div className="flex justify-between text-muted">
+                      <dt>Penjualan tunai ({summary?.orderCount ?? 0} order)</dt>
+                      <dd>{formatRupiah(summary?.cashSales ?? 0)}</dd>
+                    </div>
+                    <div className="flex items-baseline justify-between border-t border-border pt-2">
+                      <dt className="font-semibold">Seharusnya di laci</dt>
+                      <dd className="text-xl font-bold">{formatRupiah(summary?.expectedCash ?? 0)}</dd>
+                    </div>
+                    {closedResult?.shift?.closingCash != null && (
+                      <div className="flex justify-between">
+                        <dt>Hasil hitung</dt>
+                        <dd className="font-semibold">{formatRupiah(closedResult.shift.closingCash)}</dd>
+                      </div>
+                    )}
+                  </dl>
+
+                  {!closedResult && (
+                    <div className="space-y-2">
+                      <label htmlFor="closing-cash" className="block text-sm font-medium">
+                        Uang di laci (hasil hitung)
+                      </label>
+                      <div className="flex items-center rounded-xl border border-border bg-background px-3 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+                        <span className="text-sm text-muted" aria-hidden="true">
+                          Rp
+                        </span>
+                        <input
+                          id="closing-cash"
+                          inputMode="numeric"
+                          autoFocus
+                          value={closingInput}
+                          onChange={(event) =>
+                            setClosingInput(event.target.value.replace(/\D/g, "").slice(0, 10))
+                          }
+                          placeholder="0"
+                          className="w-full bg-transparent px-2 py-2.5 text-lg font-semibold tabular-nums outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {showDifference && (
+                    <p
+                      className={`flex justify-between rounded-lg px-3 py-2 text-sm font-semibold tabular-nums ${
+                        difference === 0 ? "bg-primary-soft text-primary" : "bg-warning-soft text-warning"
+                      }`}
+                    >
+                      <span>{difference === 0 ? "Pas" : difference > 0 ? "Lebih" : "Kurang"}</span>
+                      <span>{formatRupiah(Math.abs(difference))}</span>
+                    </p>
+                  )}
+                </>
+              );
+            })()}
+
+            {shiftError && (
+              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                {shiftError}
+              </p>
+            )}
+
+            {closedResult ? (
+              <button
+                type="button"
+                onClick={dismissCloseDialog}
+                autoFocus
+                className="w-full rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover"
+              >
+                Selesai
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleCloseShift}
+                disabled={shiftPending || closingInput === ""}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+              >
+                {shiftPending && <LoaderCircle className="h-5 w-5 animate-spin" aria-hidden="true" />}
+                Tutup shift
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
       {receipt && (
