@@ -5,6 +5,7 @@ import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { auth, requireAuth, type AppEnv, type Role } from "./auth";
 import { catalog } from "./routes/catalog";
+import { createOrderRoutes } from "./routes/orders";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
@@ -58,6 +59,7 @@ app.get("/api/me", requireAuth(), (c) => {
 });
 
 app.route("/api", catalog);
+app.route("/api", createOrderRoutes(publishToOutlet));
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 
