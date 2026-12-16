@@ -11,6 +11,8 @@ The demo account is shared by all visitors and is locked down: cashier role only
 **Phase 1 — cashier POS (done)**
 
 - Email/password login, roles `owner`, `admin`, `cashier`, `kitchen`; public sign-up disabled
+- Settings: the owner sets outlet name, tax and service charge (applied to new orders only) and manages staff accounts (create, change role, deactivate, set a temporary password)
+- Every account can change its own password; "forgot password" sends a one-hour, single-use reset link by email (SMTP)
 - One-click public demo cashier account
 - Product catalog with SKU/barcode, stock tracking, soft deactivation; category management
 - Product images (JPEG/PNG/WebP, max 5 MB) stored in object storage
@@ -71,7 +73,7 @@ api.pos.wisnuaditya.id  ──▶ Railway  : Hono on Bun + WebSocket
 
 ```
 apps/
-  web/        Next.js app (login, /kasir, /kelola, /riwayat, /laporan, /meja, /dapur, public menu /m/[token])
+  web/        Next.js app (login, /kasir, /kelola, /riwayat, /laporan, /meja, /dapur, /pengaturan, /lupa-password, /reset-password, public menu /m/[token])
   api/        Hono API, auth, WebSocket, seed scripts
 packages/
   db/         Drizzle schema, client, migrations
@@ -85,6 +87,8 @@ All business logic lives in the API. The frontend never talks to the database.
 - **No overselling.** Checkout runs in one transaction, locks product rows (`SELECT ... FOR UPDATE`, in sorted order to avoid deadlocks), and the database enforces `CHECK (stock >= 0)`.
 - **Money is stored as integer rupiah.** Tax and service charge are stored in basis points.
 - **Shift cash is reconciled on the server.** Checkout takes a share lock on the cashier's open shift and stores `shift_id` on the order; closing takes an exclusive lock, so no sale can slip in while the drawer total is being computed.
+- **Account changes end sessions.** Deactivating an employee, changing their role, an owner-set password, a password reset and a password change all revoke the affected sessions, so the change applies immediately on every device.
+- **Password reset doesn't leak accounts.** The forgot-password form answers the same way for any email, the email is sent without awaiting it (no timing difference), requests are rate limited per IP, the demo and inactive accounts never get a reset email, and the reset page removes the token from the address bar.
 - **Public demo without a public admin.** The demo account is a cashier (cannot edit the catalog or upload images), and an API middleware only lets it sign in, sign out and read its session.
 - **Order history is immutable.** Order items keep a snapshot of product name and price, so editing a product never changes past receipts.
 - **Tenant isolation.** `outletId` always comes from the session, never from the request body. Every update is scoped by `id AND outlet_id`.
@@ -131,7 +135,7 @@ Other targets: `make help`, `make typecheck`, `make db-generate`, `make db-studi
 ## Deployment
 
 1. **Database:** run `make db-migrate` against the production branch before deploying.
-2. **API on Railway:** root directory `/`, start command `bun run --filter api start`, healthcheck `/health`, region Singapore. Set `DATABASE_URL` (pooled), `APP_ORIGIN`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN`, the `AWS_*` storage variables and, if the demo is enabled, `DEMO_EMAIL`. For online payments set `XENDIT_SECRET_KEY` and `XENDIT_WEBHOOK_TOKEN` together; without the secret key, online payment requests return `503` and customers are asked to pay at the cashier.
+2. **API on Railway:** root directory `/`, start command `bun run --filter api start`, healthcheck `/health`, region Singapore. Set `DATABASE_URL` (pooled), `APP_ORIGIN`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN`, the `AWS_*` storage variables and, if the demo is enabled, `DEMO_EMAIL`. For online payments set `XENDIT_SECRET_KEY` and `XENDIT_WEBHOOK_TOKEN` together; without the secret key, online payment requests return `503` and customers are asked to pay at the cashier. For forgot-password emails set the `SMTP_*` variables (check that your Railway plan allows outbound SMTP).
 3. **Xendit webhooks:** in the Xendit dashboard, point Payment Request events to `https://api.pos.wisnuaditya.id/api/webhooks/xendit` and Invoice events to `https://api.pos.wisnuaditya.id/api/webhooks/xendit/invoice`. A request without the callback token must return `401`.
 4. **Web on Vercel:** root directory `apps/web`. Set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` and, optionally, `NEXT_PUBLIC_DEMO_EMAIL` / `NEXT_PUBLIC_DEMO_PASSWORD`. Set `DEMO_EMAIL` on the API first, so the demo account is locked before its password is published.
 5. **DNS:** CNAME `pos` to Vercel and `api.pos` to Railway.
