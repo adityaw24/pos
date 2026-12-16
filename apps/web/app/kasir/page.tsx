@@ -1,6 +1,8 @@
 "use client";
 
 import { Minus, Plus, Trash2 } from "lucide-react";
+import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useOutletSocket } from "@/hooks/use-outlet-socket";
@@ -24,6 +26,7 @@ type Product = {
   categoryId: string | null;
   trackStock: boolean;
   stock: number;
+  imageUrl: string | null;
 };
 
 type CheckoutResult = {
@@ -215,13 +218,23 @@ export default function KasirPage() {
               {me.name} · {me.role}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
-          >
-            Keluar
-          </button>
+          <div className="flex gap-2">
+            {(me.role === "owner" || me.role === "admin") && (
+              <Link
+                href="/kelola"
+                className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
+              >
+                Kelola produk
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
+            >
+              Keluar
+            </button>
+          </div>
         </header>
 
         <nav className="flex flex-wrap gap-2" aria-label="Kategori">
@@ -255,15 +268,36 @@ export default function KasirPage() {
                     type="button"
                     onClick={() => setQty(product, inCart + 1)}
                     disabled={soldOut}
-                    className="flex h-full w-full flex-col items-start gap-1 rounded-lg border border-black/10 p-3 text-left hover:border-black/30 disabled:opacity-40 dark:border-white/15 dark:hover:border-white/40"
+                    className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-black/10 text-left hover:border-black/30 disabled:opacity-40 dark:border-white/15 dark:hover:border-white/40"
                   >
-                    <span className="font-medium">{product.name}</span>
-                    <span className="text-sm">{formatRupiah(product.price)}</span>
-                    {product.trackStock && (
-                      <span className="text-xs opacity-70">
-                        {soldOut ? "Habis" : `Stok ${product.stock - inCart}`}
-                      </span>
-                    )}
+                    <span className="block aspect-[4/3] w-full bg-black/5 dark:bg-white/10">
+                      {product.imageUrl ? (
+                        <Image
+                          src={product.imageUrl}
+                          alt=""
+                          width={320}
+                          height={240}
+                          unoptimized
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span
+                          className="flex h-full items-center justify-center text-2xl font-semibold opacity-30"
+                          aria-hidden="true"
+                        >
+                          {product.name.charAt(0).toUpperCase()}
+                        </span>
+                      )}
+                    </span>
+                    <span className="flex flex-col items-start gap-1 p-3">
+                      <span className="font-medium">{product.name}</span>
+                      <span className="text-sm">{formatRupiah(product.price)}</span>
+                      {product.trackStock && (
+                        <span className="text-xs opacity-70">
+                          {soldOut ? "Habis" : `Stok ${product.stock - inCart}`}
+                        </span>
+                      )}
+                    </span>
                   </button>
                 </li>
               );

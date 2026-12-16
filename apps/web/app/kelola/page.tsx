@@ -1,8 +1,9 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { api, ApiError } from "@/lib/api";
 
 type Me = {
@@ -23,6 +24,7 @@ type Product = {
   trackStock: boolean;
   stock: number;
   active: boolean;
+  imageUrl: string | null;
 };
 
 type Draft = {
@@ -52,6 +54,16 @@ const rupiah = new Intl.NumberFormat("id-ID", {
   currency: "IDR",
   maximumFractionDigits: 0,
 });
+
+// Mirrors the API limits; the server re-checks size and the real file bytes.
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+
+function imageUploadErrorMessage(err: unknown): string {
+  if (err instanceof ApiError && err.status === 413) return "Gambar melebihi 5 MB.";
+  if (err instanceof ApiError && err.status === 415) return "Format gambar harus JPEG, PNG, atau WebP.";
+  return "Gagal mengunggah gambar.";
+}
 
 const inputClass =
   "w-full rounded-md border border-black/15 bg-transparent px-3 py-2 dark:border-white/20";
@@ -101,6 +113,16 @@ export default function KelolaPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [removeImage, setRemoveImage] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
+
+  useEffect(() => {
+    if (!imagePreview) return;
+    return () => URL.revokeObjectURL(imagePreview);
+  }, [imagePreview]);
 
   const handleAuthError = useCallback(
     (err: unknown) => {
@@ -139,11 +161,55 @@ export default function KelolaPage() {
   const visibleProducts =
     activeCategory === "all" ? products : products.filter((p) => p.categoryId === activeCategory);
 
+  function upsertProduct(product: Product) {
+    setProducts((prev) => {
+      const exists = prev.some((p) => p.id === product.id);
+      const next = exists ? prev.map((p) => (p.id === product.id ? product : p)) : [...prev, product];
+      return next.sort((a, b) => a.name.localeCompare(b.name, "id"));
+    });
+  }
+
+  function resetImageState() {
+    setImageFile(null);
+    setImagePreview(null);
+    setRemoveImage(false);
+    setImageError(null);
+    setFileInputKey((key) => key + 1);
+  }
+
   function openForm(target: Product | "new") {
     setEditing(target);
     setDraft(target === "new" ? emptyDraft : toDraft(target));
     setFieldErrors({});
     setFormError(null);
+    resetImageState();
+  }
+
+  function handleImageChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    setImageError(null);
+    if (!file) return;
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setImageError("Format gambar harus JPEG, PNG, atau WebP.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setImageError(`Ukuran maksimal 5 MB (file ini ${(file.size / 1024 / 1024).toFixed(1)} MB).`);
+      event.target.value = "";
+      return;
+    }
+    setImageFile(file);
+    setImagePreview(URL.createObjectURL(file));
+    setRemoveImage(false);
+  }
+
+  function handleRemoveImage() {
+    setImageFile(null);
+    setImagePreview(null);
+    setRemoveImage(true);
+    setImageError(null);
+    setFileInputKey((key) => key + 1);
   }
 
   function closeForm() {
@@ -175,21 +241,17 @@ export default function KelolaPage() {
     };
 
     setSaving(true);
+    let saved: Product;
     try {
-      const saved =
+      saved =
         editing === "new"
           ? await api<Product>("/api/products", { method: "POST", body: JSON.stringify(payload) })
           : await api<Product>(`/api/products/${editing.id}`, {
               method: "PATCH",
               body: JSON.stringify(payload),
             });
-      setProducts((prev) =>
-        editing === "new"
-          ? [...prev, saved].sort((a, b) => a.name.localeCompare(b.name, "id"))
-          : prev.map((p) => (p.id === saved.id ? saved : p)),
-      );
-      setEditing(null);
     } catch (err) {
+      setSaving(false);
       if (handleAuthError(err)) return;
       if (err instanceof ApiError && err.status === 409) {
         setFieldErrors({ sku: "SKU atau barcode sudah dipakai produk lain." });
@@ -199,6 +261,27 @@ export default function KelolaPage() {
         setFieldErrors(serverFieldErrors(err));
         setFormError("Gagal menyimpan produk. Periksa isian lalu coba lagi.");
       }
+      return;
+    }
+
+    try {
+      let result = saved;
+      if (imageFile) {
+        const form = new FormData();
+        form.append("file", imageFile);
+        result = await api<Product>(`/api/products/${saved.id}/image`, { method: "POST", body: form });
+      } else if (removeImage && saved.imageUrl) {
+        result = await api<Product>(`/api/products/${saved.id}/image`, { method: "DELETE" });
+      }
+      upsertProduct(result);
+      setEditing(null);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      // Product data is saved; keep the dialog open on the saved product so the image can be retried.
+      upsertProduct(saved);
+      setEditing(saved);
+      setImageError(imageUploadErrorMessage(err));
+      setFormError("Data produk tersimpan, tapi gambar belum. Coba simpan lagi.");
     } finally {
       setSaving(false);
     }
@@ -318,8 +401,24 @@ export default function KelolaPage() {
                   className={`border-t border-black/10 dark:border-white/15 ${product.active ? "" : "opacity-50"}`}
                 >
                   <td className="px-3 py-2">
-                    <p className="font-medium">{product.name}</p>
-                    {product.sku && <p className="font-mono text-xs opacity-70">{product.sku}</p>}
+                    <div className="flex items-center gap-3">
+                      {product.imageUrl ? (
+                        <Image
+                          src={product.imageUrl}
+                          alt=""
+                          width={40}
+                          height={40}
+                          unoptimized
+                          className="h-10 w-10 shrink-0 rounded object-cover"
+                        />
+                      ) : (
+                        <div className="h-10 w-10 shrink-0 rounded bg-black/5 dark:bg-white/10" aria-hidden="true" />
+                      )}
+                      <div>
+                        <p className="font-medium">{product.name}</p>
+                        {product.sku && <p className="font-mono text-xs opacity-70">{product.sku}</p>}
+                      </div>
+                    </div>
                   </td>
                   <td className="px-3 py-2">{categoryName(product.categoryId)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{rupiah.format(product.price)}</td>
@@ -371,6 +470,53 @@ export default function KelolaPage() {
             <h2 id="product-form-title" className="text-lg font-semibold">
               {editing === "new" ? "Tambah produk" : `Ubah ${editing.name}`}
             </h2>
+
+            {(() => {
+              const shownImage =
+                imagePreview ?? (removeImage || editing === "new" ? null : editing.imageUrl);
+              return (
+                <div className="space-y-2">
+                  <label htmlFor="image" className="block text-sm">
+                    Gambar
+                  </label>
+                  <div className="flex items-center gap-3">
+                    <div className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-black/15 dark:border-white/20">
+                      {shownImage ? (
+                        <Image
+                          src={shownImage}
+                          alt="Pratinjau gambar produk"
+                          width={80}
+                          height={80}
+                          unoptimized
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-full items-center justify-center text-center text-xs opacity-50">
+                          Tanpa gambar
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <input
+                        key={fileInputKey}
+                        id="image"
+                        type="file"
+                        accept={ALLOWED_IMAGE_TYPES.join(",")}
+                        onChange={handleImageChange}
+                        className="block w-full text-sm"
+                      />
+                      <p className="text-xs opacity-70">JPEG, PNG, atau WebP. Maksimal 5 MB.</p>
+                      {shownImage && (
+                        <button type="button" onClick={handleRemoveImage} className="text-xs underline">
+                          Hapus gambar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {imageError && <p className="text-sm text-red-600">{imageError}</p>}
+                </div>
+              );
+            })()}
 
             <div className="space-y-1">
               <label htmlFor="name" className="block text-sm">
