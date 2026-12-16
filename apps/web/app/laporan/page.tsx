@@ -17,6 +17,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, use, useEffect, useState } from "react";
 import { browser } from "react-dom";
+import { DatePicker } from "@/components/date-picker";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -271,26 +272,12 @@ function LaporanContent() {
             <label htmlFor="from" className="sr-only">
               Tanggal awal
             </label>
-            <input
-              id="from"
-              type="date"
-              value={from}
-              max={today}
-              onChange={(event) => setFrom(event.target.value)}
-              className="bg-transparent py-2 text-sm font-medium outline-none"
-            />
+            <DatePicker id="from" value={from} max={today} onChange={setFrom} className="py-2" />
             <span className="text-muted">–</span>
             <label htmlFor="to" className="sr-only">
               Tanggal akhir
             </label>
-            <input
-              id="to"
-              type="date"
-              value={to}
-              max={today}
-              onChange={(event) => setTo(event.target.value)}
-              className="bg-transparent py-2 text-sm font-medium outline-none"
-            />
+            <DatePicker id="to" value={to} max={today} onChange={setTo} className="py-2" />
           </div>
         </div>
 
