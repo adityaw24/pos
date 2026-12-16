@@ -2,11 +2,14 @@
 
 import {
   ArrowLeft,
+  Armchair,
   CalendarDays,
   ChevronRight,
+  Clock,
   LoaderCircle,
   ReceiptText,
   ShoppingBag,
+  Store,
   TrendingUp,
   Wallet,
   X,
@@ -110,6 +113,19 @@ const PAYMENT_STATUS_LABEL: Record<string, string> = {
   refunded: "Dikembalikan",
 };
 
+type View = "all" | "pos" | "table_qr" | "unpaid" | "cancelled";
+
+const isUnpaid = (order: Pick<OrderRow, "status" | "paymentStatus">) =>
+  order.paymentStatus !== "paid" && order.status !== "cancelled" && order.status !== "paid";
+
+const VIEWS: { id: View; label: string; match: (order: OrderRow) => boolean }[] = [
+  { id: "all", label: "Semua", match: () => true },
+  { id: "pos", label: "Kasir", match: (order) => order.source === "pos" },
+  { id: "table_qr", label: "Meja", match: (order) => order.source === "table_qr" },
+  { id: "unpaid", label: "Belum bayar", match: isUnpaid },
+  { id: "cancelled", label: "Batal", match: (order) => order.status === "cancelled" },
+];
+
 function StatusBadge({ status }: { status: string }) {
   const label = STATUS_LABEL[status] ?? { text: status, tone: "bg-surface-2 text-muted" };
   return (
@@ -121,7 +137,7 @@ function StatusBadge({ status }: { status: string }) {
 
 // Table orders go to the kitchen before they're paid, so the kitchen status alone doesn't say "paid".
 function UnpaidBadge({ order }: { order: Pick<OrderRow, "status" | "paymentStatus"> }) {
-  if (order.paymentStatus === "paid" || order.status === "cancelled" || order.status === "paid") return null;
+  if (!isUnpaid(order)) return null;
   return (
     <span className="inline-flex rounded-full bg-danger-soft px-2.5 py-0.5 text-xs font-semibold text-danger">
       Belum bayar
@@ -158,6 +174,7 @@ function RiwayatContent() {
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const latestDetailId = useRef<string | null>(null);
+  const [view, setView] = useState<View>("all");
 
   // /riwayat?shift=<id> lists one shift (linked from the close-shift dialog); otherwise one day.
   const shiftId = useSearchParams().get("shift");
@@ -256,10 +273,33 @@ function RiwayatContent() {
   const revenue = paidOrders.reduce((sum, order) => sum + order.total, 0);
   const average = paidOrders.length > 0 ? Math.round(revenue / paidOrders.length) : 0;
 
+  const unpaidOrders = orders.filter(isUnpaid);
+  const unpaidTotal = unpaidOrders.reduce((sum, order) => sum + order.total, 0);
+  const activeView = VIEWS.find((item) => item.id === view) ?? VIEWS[0];
+  const visibleOrders = orders.filter(activeView.match);
+
   const stats = [
-    { label: "Transaksi", value: String(paidOrders.length), Icon: ShoppingBag, tone: "bg-surface-2 text-foreground" },
-    { label: "Omzet", value: formatRupiah(revenue), Icon: Wallet, tone: "bg-primary-soft text-primary" },
-    { label: "Rata-rata", value: formatRupiah(average), Icon: TrendingUp, tone: "bg-warning-soft text-warning" },
+    {
+      label: "Transaksi lunas",
+      value: String(paidOrders.length),
+      hint: `${orders.length} order tercatat`,
+      Icon: ShoppingBag,
+      tone: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+    },
+    {
+      label: "Rata-rata",
+      value: formatRupiah(average),
+      hint: "per transaksi lunas",
+      Icon: TrendingUp,
+      tone: "bg-warning-soft text-warning",
+    },
+    {
+      label: "Belum dibayar",
+      value: String(unpaidOrders.length),
+      hint: unpaidOrders.length > 0 ? formatRupiah(unpaidTotal) : "Semua order lunas",
+      Icon: Clock,
+      tone: unpaidOrders.length > 0 ? "bg-danger-soft text-danger" : "bg-primary-soft text-primary",
+    },
   ];
 
   return (
@@ -321,20 +361,36 @@ function RiwayatContent() {
         </div>
         )}
 
-        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
-          {stats.map(({ label, value, Icon, tone }) => (
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-[1.4fr_1fr_1fr_1fr]">
+          <div className="relative overflow-hidden rounded-2xl border border-primary/25 bg-gradient-to-br from-primary/25 via-primary-soft to-surface p-5 shadow-sm sm:col-span-2 xl:col-span-1">
             <div
-              key={label}
-              className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-4 shadow-sm"
-            >
+              className="pointer-events-none absolute -right-10 -top-12 h-40 w-40 rounded-full bg-primary/25 blur-3xl"
+              aria-hidden="true"
+            />
+            <div className="relative flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <dt className="text-xs font-semibold uppercase tracking-wider text-primary">Omzet</dt>
+                <dd className="mt-1 truncate text-3xl font-bold tabular-nums">
+                  {loading ? "…" : formatRupiah(revenue)}
+                </dd>
+                <p className="mt-1 text-xs text-muted">
+                  {shiftId ? "Dari order lunas di shift ini" : "Dari order lunas di tanggal ini"}
+                </p>
+              </div>
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-lg shadow-primary/30">
+                <Wallet className="h-5 w-5" aria-hidden="true" />
+              </span>
+            </div>
+          </div>
+          {stats.map(({ label, value, hint, Icon, tone }) => (
+            <div key={label} className="flex items-start gap-3 rounded-2xl border border-border bg-surface p-4 shadow-sm">
               <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
                 <Icon className="h-5 w-5" aria-hidden="true" />
               </span>
               <div className="min-w-0">
                 <dt className="text-xs text-muted">{label}</dt>
-                <dd className="truncate text-xl font-bold tabular-nums">
-                  {loading ? "…" : value}
-                </dd>
+                <dd className="truncate text-xl font-bold tabular-nums">{loading ? "…" : value}</dd>
+                <p className="truncate text-[11px] text-muted">{loading ? " " : hint}</p>
               </div>
             </div>
           ))}
@@ -371,36 +427,102 @@ function RiwayatContent() {
           </div>
         ) : (
           <div className="space-y-3">
-            <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface shadow-sm">
-              {orders.map((order) => (
-                <li key={order.id}>
+            <div role="tablist" aria-label="Filter transaksi" className="flex gap-2 overflow-x-auto pb-1">
+              {VIEWS.map((item) => {
+                const count = orders.filter(item.match).length;
+                const selected = item.id === view;
+                return (
                   <button
+                    key={item.id}
                     type="button"
-                    onClick={() => openDetail(order.id)}
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:bg-surface-2 focus-visible:outline-none sm:gap-4"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setView(item.id)}
+                    className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                      selected
+                        ? "border-primary bg-primary text-primary-foreground shadow-sm shadow-primary/25"
+                        : "border-border bg-surface text-muted hover:border-primary/40 hover:text-foreground"
+                    }`}
                   >
-                    <span className="w-12 shrink-0 text-sm font-semibold tabular-nums">
-                      {timeFormat.format(new Date(order.createdAt))}
+                    {item.label}
+                    <span
+                      className={`rounded-full px-1.5 text-xs tabular-nums ${
+                        selected ? "bg-white/20" : "bg-surface-2"
+                      }`}
+                    >
+                      {count}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-mono text-sm">{order.invoiceNo}</span>
-                      <span className="block truncate text-xs text-muted">
-                        {order.cashierName ?? "—"}
-                        {order.source === "table_qr" ? " · Order meja" : ""}
-                      </span>
-                    </span>
-                    <span className="hidden items-center gap-1.5 sm:flex">
-                      <UnpaidBadge order={order} />
-                      <StatusBadge status={order.status} />
-                    </span>
-                    <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
-                      {formatRupiah(order.total)}
-                    </span>
-                    <ChevronRight className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
                   </button>
-                </li>
-              ))}
+                );
+              })}
+            </div>
+
+            {visibleOrders.length === 0 ? (
+              <p className="rounded-2xl border border-dashed border-border bg-surface p-8 text-center text-sm text-muted">
+                Tidak ada transaksi di filter &quot;{activeView.label}&quot;.
+              </p>
+            ) : (
+            <ul className="space-y-2">
+              {visibleOrders.map((order) => {
+                const cancelled = order.status === "cancelled";
+                const fromTable = order.source === "table_qr";
+                const SourceIcon = fromTable ? Armchair : Store;
+                return (
+                  <li key={order.id}>
+                    <button
+                      type="button"
+                      onClick={() => openDetail(order.id)}
+                      className={`group flex w-full items-center gap-3 rounded-2xl border border-border bg-surface px-3 py-3 text-left shadow-sm transition-all hover:-translate-y-px hover:border-primary/40 hover:shadow-md focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 sm:gap-4 sm:px-4 ${
+                        cancelled ? "opacity-70" : ""
+                      }`}
+                    >
+                      <span
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+                          fromTable
+                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                        }`}
+                        aria-hidden="true"
+                      >
+                        <SourceIcon className="h-5 w-5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span className="text-sm font-bold tabular-nums">
+                            {timeFormat.format(new Date(order.createdAt))}
+                          </span>
+                          <span className="truncate font-mono text-xs text-muted">{order.invoiceNo}</span>
+                        </span>
+                        <span className="mt-0.5 block truncate text-xs text-muted">
+                          {fromTable ? "Order meja" : "Kasir"}
+                          {order.cashierName ? ` · ${order.cashierName}` : ""}
+                        </span>
+                        <span className="mt-1.5 flex flex-wrap items-center gap-1.5 sm:hidden">
+                          <UnpaidBadge order={order} />
+                          <StatusBadge status={order.status} />
+                        </span>
+                      </span>
+                      <span className="hidden items-center gap-1.5 sm:flex">
+                        <UnpaidBadge order={order} />
+                        <StatusBadge status={order.status} />
+                      </span>
+                      <span
+                        className={`shrink-0 text-right text-base font-bold tabular-nums ${
+                          cancelled ? "text-muted line-through" : ""
+                        }`}
+                      >
+                        {formatRupiah(order.total)}
+                      </span>
+                      <ChevronRight
+                        className="h-4 w-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
+            )}
             {nextCursor && (
               <button
                 type="button"

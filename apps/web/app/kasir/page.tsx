@@ -108,6 +108,7 @@ const KITCHEN_LABEL: Record<string, { text: string; tone: string }> = {
 };
 
 const clock = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" });
+const clockWithZone = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
 
 const rupiah = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -553,11 +554,12 @@ export default function KasirPage() {
             <button
               type="button"
               onClick={openCloseDialog}
-              aria-label={`Shift sejak ${clock.format(new Date(shift.openedAt))}. Tutup shift`}
+              aria-label={`Shift sejak ${clockWithZone.format(new Date(shift.openedAt))}. Tutup shift`}
+              title={`Shift dibuka ${clockWithZone.format(new Date(shift.openedAt))} (zona waktu perangkat ini)`}
               className="inline-flex items-center gap-2 rounded-xl border border-primary/30 bg-primary-soft px-3 py-2 text-sm font-medium text-primary transition-colors hover:border-primary"
             >
               <Clock className="h-4 w-4" aria-hidden="true" />
-              <span className="tabular-nums">{clock.format(new Date(shift.openedAt))}</span>
+              <span className="tabular-nums">{clockWithZone.format(new Date(shift.openedAt))}</span>
               <span className="hidden lg:inline">· Tutup shift</span>
             </button>
           )}
