@@ -863,23 +863,42 @@ export function createOrderRoutes(publish: Publish) {
           paidAt: orders.paidAt,
           createdAt: orders.createdAt,
           tableName: diningTables.name,
+          outletName: outlets.name,
         })
         .from(orders)
+        .innerJoin(outlets, eq(outlets.id, orders.outletId))
         .leftJoin(diningTables, eq(diningTables.id, orders.tableId))
         .where(and(eq(orders.id, id.data), eq(orders.source, "table_qr")));
       if (!order) return c.json({ error: "Not found" }, 404);
 
-      const items = await db
-        .select({
-          name: orderItems.productName,
-          unitPrice: orderItems.unitPrice,
-          qty: orderItems.qty,
-          lineTotal: orderItems.lineTotal,
-        })
-        .from(orderItems)
-        .where(eq(orderItems.orderId, order.id));
+      const [items, [settled]] = await Promise.all([
+        db
+          .select({
+            name: orderItems.productName,
+            unitPrice: orderItems.unitPrice,
+            qty: orderItems.qty,
+            lineTotal: orderItems.lineTotal,
+          })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, order.id)),
+        // Receipt: the first settled payment is the one that paid the order (later ones are extras to refund).
+        order.paymentStatus === "paid"
+          ? db
+              .select({
+                method: payments.method,
+                amount: payments.amount,
+                cashReceived: payments.cashReceived,
+                changeAmount: payments.changeAmount,
+                paidAt: payments.paidAt,
+              })
+              .from(payments)
+              .where(and(eq(payments.orderId, order.id), eq(payments.status, "settled")))
+              .orderBy(asc(payments.paidAt))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
 
-      return c.json({ order, items });
+      return c.json({ order, items, receipt: settled ?? null });
     },
   );
 
