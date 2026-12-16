@@ -1,4 +1,18 @@
-import { and, db, eq, orderItems, orders, outlets, payments, products } from "@pos/db";
+import {
+  and,
+  db,
+  desc,
+  eq,
+  gte,
+  lt,
+  orderItems,
+  orders,
+  outlets,
+  payments,
+  products,
+  shifts,
+  users,
+} from "@pos/db";
 import { Hono } from "hono";
 import { z } from "zod";
 import { requireAuth, type AppEnv } from "../auth";
@@ -21,6 +35,22 @@ const checkoutInput = z.object({
   cashReceived: z.number().int().min(0).max(MAX_TOTAL),
   note: z.string().trim().max(200).optional(),
 });
+
+const listQuery = z.object({
+  shiftId: z.uuid().optional(),
+  // calendar day in WIB (Asia/Jakarta, UTC+7)
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  // cursor: createdAt of the last order on the previous page
+  before: z.iso.datetime().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+const idParam = z.uuid();
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 class CheckoutError extends Error {
   readonly status: 400 | 404 | 409;
@@ -81,6 +111,21 @@ export function createOrderRoutes(publish: Publish) {
           .where(eq(outlets.id, user.outletId));
         if (!outlet) throw new CheckoutError(404, "Outlet not found");
 
+        // Share lock: closing the shift (FOR UPDATE) waits for this checkout, and a checkout
+        // that waited on a closing shift re-checks status and finds no open shift.
+        const [shift] = await tx
+          .select({ id: shifts.id })
+          .from(shifts)
+          .where(
+            and(
+              eq(shifts.cashierId, user.id),
+              eq(shifts.outletId, user.outletId),
+              eq(shifts.status, "open"),
+            ),
+          )
+          .for("share");
+        if (!shift) throw new CheckoutError(409, "Open a shift first");
+
         const lines: Line[] = [];
         for (const productId of productIds) {
           const [product] = await tx
@@ -132,6 +177,7 @@ export function createOrderRoutes(publish: Publish) {
             outletId: user.outletId,
             invoiceNo: invoiceNumber(outlet.invoicePrefix),
             source: "pos",
+            shiftId: shift.id,
             cashierId: user.id,
             status: "paid",
             paymentStatus: "paid",
@@ -194,6 +240,114 @@ export function createOrderRoutes(publish: Publish) {
       if (err instanceof CheckoutError) return c.json({ error: err.message }, err.status);
       throw err;
     }
+  });
+
+  routes.get("/orders", requireAuth("owner", "admin", "cashier"), async (c) => {
+    const parsed = listQuery.safeParse(c.req.query());
+    if (!parsed.success) {
+      return c.json({ error: "Invalid input", fields: z.flattenError(parsed.error).fieldErrors }, 400);
+    }
+    const { shiftId, date, before, limit } = parsed.data;
+    const user = c.get("user");
+
+    const conditions = [eq(orders.outletId, user.outletId)];
+    // Cashiers only see their own sales; owner/admin see the whole outlet.
+    if (user.role === "cashier") conditions.push(eq(orders.cashierId, user.id));
+    if (shiftId) conditions.push(eq(orders.shiftId, shiftId));
+    if (date) {
+      const start = new Date(`${date}T00:00:00+07:00`);
+      if (Number.isNaN(start.getTime())) {
+        return c.json({ error: "Invalid input", fields: { date: ["Invalid date"] } }, 400);
+      }
+      conditions.push(gte(orders.createdAt, start), lt(orders.createdAt, new Date(start.getTime() + DAY_MS)));
+    }
+    if (before) conditions.push(lt(orders.createdAt, new Date(before)));
+
+    const rows = await db
+      .select({
+        id: orders.id,
+        invoiceNo: orders.invoiceNo,
+        source: orders.source,
+        status: orders.status,
+        paymentStatus: orders.paymentStatus,
+        subtotal: orders.subtotal,
+        serviceCharge: orders.serviceCharge,
+        tax: orders.tax,
+        total: orders.total,
+        shiftId: orders.shiftId,
+        cashierName: users.name,
+        paidAt: orders.paidAt,
+        createdAt: orders.createdAt,
+      })
+      .from(orders)
+      .leftJoin(users, eq(orders.cashierId, users.id))
+      .where(and(...conditions))
+      .orderBy(desc(orders.createdAt))
+      .limit(limit);
+
+    const last = rows.at(-1);
+    return c.json({
+      orders: rows,
+      nextCursor: rows.length === limit && last ? last.createdAt.toISOString() : null,
+    });
+  });
+
+  routes.get("/orders/:id", requireAuth("owner", "admin", "cashier"), async (c) => {
+    const id = idParam.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Not found" }, 404);
+    const user = c.get("user");
+
+    const conditions = [eq(orders.id, id.data), eq(orders.outletId, user.outletId)];
+    if (user.role === "cashier") conditions.push(eq(orders.cashierId, user.id));
+
+    const [order] = await db
+      .select({
+        id: orders.id,
+        invoiceNo: orders.invoiceNo,
+        source: orders.source,
+        status: orders.status,
+        paymentStatus: orders.paymentStatus,
+        subtotal: orders.subtotal,
+        discount: orders.discount,
+        serviceCharge: orders.serviceCharge,
+        tax: orders.tax,
+        total: orders.total,
+        note: orders.note,
+        shiftId: orders.shiftId,
+        cashierName: users.name,
+        paidAt: orders.paidAt,
+        createdAt: orders.createdAt,
+      })
+      .from(orders)
+      .leftJoin(users, eq(orders.cashierId, users.id))
+      .where(and(...conditions));
+    if (!order) return c.json({ error: "Not found" }, 404);
+
+    const [items, orderPayments] = await Promise.all([
+      db
+        .select({
+          productId: orderItems.productId,
+          name: orderItems.productName,
+          unitPrice: orderItems.unitPrice,
+          qty: orderItems.qty,
+          lineTotal: orderItems.lineTotal,
+        })
+        .from(orderItems)
+        .where(eq(orderItems.orderId, order.id)),
+      db
+        .select({
+          method: payments.method,
+          status: payments.status,
+          amount: payments.amount,
+          cashReceived: payments.cashReceived,
+          changeAmount: payments.changeAmount,
+          paidAt: payments.paidAt,
+        })
+        .from(payments)
+        .where(eq(payments.orderId, order.id)),
+    ]);
+
+    return c.json({ order, items, payments: orderPayments });
   });
 
   return routes;
