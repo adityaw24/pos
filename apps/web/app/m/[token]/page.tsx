@@ -82,6 +82,10 @@ const KITCHEN_STEPS = [
 // Kitchen progress is re-checked this often while the order dialog is open.
 const STATUS_POLL_MS = 5000;
 
+// With the order's live socket connected, polling only covers events missed while the socket was down.
+const LIVE_FALLBACK_POLL_MS = 30_000;
+const LIVE_MAX_RETRY_MS = 30_000;
+
 // Orders placed from this phone, so the customer can reopen them after closing the dialog or refreshing.
 const ordersKey = (token: string) => `pos-orders:${token}`;
 const STORED_ORDERS_MAX = 5;
@@ -419,6 +423,9 @@ function TableMenu() {
   // Canvas (not SVG) so the QR can be saved as a PNG that e-wallet apps can scan from the gallery.
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
   const [receiptData, setReceiptData] = useState<PublicOrder | null>(null);
+  // Bumped on every live event for the open order; the effects below refetch when it changes.
+  const [liveKey, setLiveKey] = useState(0);
+  const [liveOrderId, setLiveOrderId] = useState<string | null>(null);
 
   useEffect(() => {
     let ignore = false;
@@ -458,12 +465,13 @@ function TableMenu() {
   }, [cart, ready, token]);
 
   const placedId = placed?.order.id ?? null;
+  const live = placedId !== null && liveOrderId === placedId;
   const waitingForPayment = placedId !== null && !paid && payment?.status === "pending";
 
-  // Poll until the webhook settles it; the page never decides on its own that the order is paid.
+  // Refetch until the webhook settles it; the page never decides on its own that the order is paid.
   useEffect(() => {
     if (!waitingForPayment || !placedId) return;
-    const timer = setInterval(() => {
+    const refresh = () => {
       api<{ paymentStatus: string; payments: OnlinePayment[] }>(`/api/public/orders/${placedId}/payments`)
         .then((res) => {
           if (res.paymentStatus === "paid") setPaid(true);
@@ -472,9 +480,14 @@ function TableMenu() {
         .catch(() => {
           // transient network error: the next tick retries
         });
-    }, PAYMENT_POLL_MS);
-    return () => clearInterval(timer);
-  }, [waitingForPayment, placedId]);
+    };
+    const first = setTimeout(refresh, 0);
+    const timer = setInterval(refresh, live ? LIVE_FALLBACK_POLL_MS : PAYMENT_POLL_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [waitingForPayment, placedId, live, liveKey]);
 
   const needsReceipt = placedId !== null && paid && receiptData?.order.id !== placedId;
 
@@ -504,6 +517,50 @@ function TableMenu() {
   const trackOrder =
     placedId !== null && placedStatus !== "cancelled" && !(placedStatus === "served" && paid);
 
+  // Live updates for the open order (kitchen status, paid, cancelled, proof rejected). Events carry no data;
+  // they only trigger the refetches below. Reconnects with backoff; polling covers the gaps.
+  useEffect(() => {
+    const base = process.env.NEXT_PUBLIC_WS_URL;
+    if (!trackOrder || !placedId || !base) return;
+    const orderId = placedId;
+    let ws: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry = 0;
+    let stopped = false;
+
+    const connect = () => {
+      ws = new WebSocket(`${base}/public?order=${encodeURIComponent(orderId)}`);
+      ws.onopen = () => {
+        retry = 0;
+        setLiveOrderId(orderId);
+        // Anything sent while disconnected is lost, so refetch once (re)connected.
+        setLiveKey((key) => key + 1);
+      };
+      ws.onmessage = (message) => {
+        try {
+          const event = JSON.parse(message.data) as { type?: string; orderId?: string };
+          if (event.type !== "connected" && event.orderId === orderId) setLiveKey((key) => key + 1);
+        } catch {
+          // ignore malformed messages
+        }
+      };
+      ws.onclose = () => {
+        setLiveOrderId((current) => (current === orderId ? null : current));
+        if (stopped) return;
+        const delay = Math.min(1000 * 2 ** retry, LIVE_MAX_RETRY_MS);
+        retry += 1;
+        timer = setTimeout(connect, delay);
+      };
+    };
+
+    connect();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      ws?.close();
+    };
+  }, [trackOrder, placedId]);
+
   // Kitchen progress (and cash paid at the counter) for the order in the dialog.
   useEffect(() => {
     if (!trackOrder || !placedId) return;
@@ -524,13 +581,13 @@ function TableMenu() {
         });
     };
     const first = setTimeout(refresh, 0);
-    const timer = setInterval(refresh, STATUS_POLL_MS);
+    const timer = setInterval(refresh, live ? LIVE_FALLBACK_POLL_MS : STATUS_POLL_MS);
     return () => {
       ignore = true;
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [trackOrder, placedId]);
+  }, [trackOrder, placedId, live, liveKey]);
 
   const waitingForTransfer = placedId !== null && !paid && manualOpen && manualStatus === "pending";
 
@@ -538,7 +595,7 @@ function TableMenu() {
   useEffect(() => {
     if (!waitingForTransfer || !placedId) return;
     let ignore = false;
-    const timer = setInterval(() => {
+    const refresh = () => {
       api<{ paymentStatus: string; payments: PaymentSummary[] }>(`/api/public/orders/${placedId}/payments`)
         .then((res) => {
           if (ignore) return;
@@ -552,12 +609,15 @@ function TableMenu() {
         .catch(() => {
           // transient network error: the next tick retries
         });
-    }, PAYMENT_POLL_MS);
+    };
+    const first = setTimeout(refresh, 0);
+    const timer = setInterval(refresh, live ? LIVE_FALLBACK_POLL_MS : PAYMENT_POLL_MS);
     return () => {
       ignore = true;
+      clearTimeout(first);
       clearInterval(timer);
     };
-  }, [waitingForTransfer, placedId]);
+  }, [waitingForTransfer, placedId, live, liveKey]);
 
   // Drives the countdown; starts at 0 so nothing time-dependent renders before the first tick.
   useEffect(() => {
