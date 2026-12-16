@@ -1,4 +1,4 @@
-.PHONY: help install dev dev-api dev-web build-web typecheck db-generate db-migrate db-seed db-studio ports stop
+.PHONY: help install dev dev-api dev-web build-web typecheck db-generate db-migrate db-seed db-studio storage-smoke ports stop
 
 WEB_PORT ?= 3000
 API_PORT ?= 3001
@@ -36,6 +36,9 @@ db-seed: ## Create demo outlet + owner (SEED_OWNER_* in apps/api/.env)
 
 db-studio: ## Open Drizzle Studio
 	cd packages/db && bun --env-file=$(ENV_FILE) run studio
+
+storage-smoke: ## Upload, list and read back a test file in the Neon "uploads" bucket
+	cd apps/api && bun --env-file=$(ENV_FILE) src/scripts/storage-smoke.ts
 
 ports: ## Show processes listening on dev ports
 	@lsof -nP -iTCP:$(WEB_PORT) -iTCP:$(API_PORT) -sTCP:LISTEN || echo "ports $(WEB_PORT) and $(API_PORT) are free"

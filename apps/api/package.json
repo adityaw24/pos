@@ -8,8 +8,12 @@
     "start": "bun src/index.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1191.0",
+    "@aws-sdk/s3-presigned-post": "^3.1191.0",
+    "@aws-sdk/s3-request-presigner": "^3.1191.0",
     "@pos/db": "workspace:*",
     "better-auth": "^1.7.30",
+    "files-sdk": "^3.2.2",
     "hono": "^5.0.3",
     "zod": "^4.6.7"
   },
