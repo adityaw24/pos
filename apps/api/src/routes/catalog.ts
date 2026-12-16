@@ -1,10 +1,11 @@
-import { and, asc, categories, db, eq, products } from "@pos/db";
+import { and, asc, categories, db, diningTables, eq, outlets, products } from "@pos/db";
 import { Files } from "files-sdk";
 import { neon } from "files-sdk/neon";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { requireAuth, type AppEnv } from "../auth";
+import { clientIp, rateLimit } from "../rate-limit";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_URL_TTL_SECONDS = 12 * 60 * 60;
@@ -281,3 +282,72 @@ catalog.delete("/products/:id/image", managers, async (c) => {
   publish(outletId, { type: "product.updated", productId: row.id });
   return c.json(await withImageUrl(row));
 });
+
+const qrTokenParam = z.string().regex(/^[A-Za-z0-9_-]{24}$/);
+
+// Public, no login: the menu a customer sees after scanning a table QR.
+// Unknown and inactive tables get the same 404; stock counts, SKUs and outlet IDs are never exposed.
+catalog.get(
+  "/public/menu/:token",
+  // customers in one venue often share a Wi-Fi IP, so the limit is generous
+  rateLimit({ windowMs: 60_000, max: 120, key: clientIp }),
+  async (c) => {
+    const token = qrTokenParam.safeParse(c.req.param("token"));
+    if (!token.success) return c.json({ error: "Table not found" }, 404);
+
+    const [table] = await db
+      .select({
+        name: diningTables.name,
+        outletId: diningTables.outletId,
+        outletName: outlets.name,
+        taxRateBps: outlets.taxRateBps,
+        serviceChargeBps: outlets.serviceChargeBps,
+        payFirst: outlets.payFirst,
+      })
+      .from(diningTables)
+      .innerJoin(outlets, eq(outlets.id, diningTables.outletId))
+      .where(and(eq(diningTables.qrToken, token.data), eq(diningTables.active, true)))
+      .limit(1);
+    if (!table) return c.json({ error: "Table not found" }, 404);
+
+    const [categoryRows, productRows] = await Promise.all([
+      db
+        .select({ id: categories.id, name: categories.name })
+        .from(categories)
+        .where(eq(categories.outletId, table.outletId))
+        .orderBy(asc(categories.sortOrder), asc(categories.name)),
+      db
+        .select({
+          id: products.id,
+          name: products.name,
+          categoryId: products.categoryId,
+          price: products.price,
+          trackStock: products.trackStock,
+          stock: products.stock,
+          imageKey: products.imageKey,
+        })
+        .from(products)
+        .where(and(eq(products.outletId, table.outletId), eq(products.active, true)))
+        .orderBy(asc(products.name)),
+    ]);
+
+    const menu = await Promise.all(
+      productRows.map(async ({ trackStock, stock, ...row }) => ({
+        ...(await withImageUrl(row)),
+        soldOut: trackStock && stock <= 0,
+      })),
+    );
+
+    return c.json({
+      outlet: {
+        name: table.outletName,
+        taxRateBps: table.taxRateBps,
+        serviceChargeBps: table.serviceChargeBps,
+        payFirst: table.payFirst,
+      },
+      table: { name: table.name },
+      categories: categoryRows.filter((category) => menu.some((p) => p.categoryId === category.id)),
+      products: menu,
+    });
+  },
+);
