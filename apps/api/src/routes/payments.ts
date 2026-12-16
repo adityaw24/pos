@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { and, db, desc, eq, gte, orders, outlets, payments } from "@pos/db";
+import { and, db, desc, diningTables, eq, gte, orders, outlets, payments } from "@pos/db";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { Xendit, XenditSdkError } from "xendit-node";
@@ -12,6 +12,10 @@ import { detectImageType, files, MAX_IMAGE_BYTES } from "./catalog";
 const QR_TTL_MS = 15 * 60 * 1000;
 const VA_TTL_MS = 60 * 60 * 1000;
 const VA_BANKS = ["BCA", "BNI", "BRI", "MANDIRI", "PERMATA"] as const;
+const CHECKOUT_TTL_MS = 60 * 60 * 1000;
+
+// Where Xendit's checkout page sends the customer back to. Only https origins are passed on.
+const appOrigin = process.env.APP_ORIGIN;
 
 const secretKey = process.env.XENDIT_SECRET_KEY;
 // Online payments are optional: without a key these endpoints answer 503 and cash still works.
@@ -20,12 +24,16 @@ const xendit = secretKey ? new Xendit({ secretKey }) : null;
 const payInput = z.discriminatedUnion("method", [
   z.object({ method: z.literal("qris") }),
   z.object({ method: z.literal("bank_transfer"), bank: z.enum(VA_BANKS) }),
+  z.object({ method: z.literal("xendit_checkout") }),
 ]);
 
 const idParam = z.uuid();
 
 // Only what the customer needs to pay; the raw gateway response is never stored or returned.
-type GatewayPayload = { qrString: string } | { bank: string; accountNumber: string };
+type GatewayPayload =
+  | { qrString: string }
+  | { bank: string; accountNumber: string }
+  | { checkoutUrl: string };
 
 type PaymentRow = {
   id: string;
@@ -67,8 +75,10 @@ async function findTableOrder(orderId: string) {
       customerName: orders.customerName,
       status: orders.status,
       paymentStatus: orders.paymentStatus,
+      qrToken: diningTables.qrToken,
     })
     .from(orders)
+    .leftJoin(diningTables, eq(diningTables.id, orders.tableId))
     .where(and(eq(orders.id, orderId), eq(orders.source, "table_qr")));
   return order ?? null;
 }
@@ -149,6 +159,62 @@ paymentRoutes.post(
     if (reusable) return c.json({ payment: publicPayment(reusable) });
 
     const paymentId = crypto.randomUUID();
+
+    // Hosted checkout: the customer opens Xendit's page in a new tab and picks e-wallet, card, etc. there.
+    if (input.method === "xendit_checkout") {
+      const checkoutExpiresAt = new Date(now.getTime() + CHECKOUT_TTL_MS);
+      const backUrl =
+        appOrigin?.startsWith("https://") && order.qrToken ? `${appOrigin}/m/${order.qrToken}` : undefined;
+      let invoice;
+      try {
+        invoice = await xendit.Invoice.createInvoice({
+          data: {
+            // our payment id, so the webhook can find the row even before providerRef is stored
+            externalId: paymentId,
+            amount: order.total,
+            currency: "IDR",
+            description: `Order ${order.invoiceNo}`,
+            invoiceDuration: CHECKOUT_TTL_MS / 1000,
+            successRedirectUrl: backUrl,
+            failureRedirectUrl: backUrl,
+          },
+        });
+      } catch (err) {
+        console.error(
+          "xendit create invoice failed",
+          err instanceof XenditSdkError
+            ? {
+                status: err.status,
+                errorCode: err.errorCode,
+                errorMessage: err.errorMessage,
+                errors: (err.rawResponse as { errors?: unknown } | undefined)?.errors,
+              }
+            : err,
+        );
+        return c.json({ error: "Payment provider error" }, 502);
+      }
+      if (!invoice.id || !invoice.invoiceUrl) {
+        console.error("xendit invoice has no id or url", { status: invoice.status });
+        return c.json({ error: "Payment provider error" }, 502);
+      }
+
+      const [checkoutRow] = await db
+        .insert(payments)
+        .values({
+          id: paymentId,
+          orderId: order.id,
+          method: "xendit_checkout",
+          status: "pending",
+          amount: order.total,
+          provider: "xendit",
+          providerRef: invoice.id,
+          providerPayload: { checkoutUrl: invoice.invoiceUrl } satisfies GatewayPayload,
+          expiresAt: checkoutExpiresAt,
+        })
+        .returning(paymentColumns);
+      return c.json({ payment: publicPayment(checkoutRow) }, 201);
+    }
+
     const expiresAt = new Date(now.getTime() + (bank ? VA_TTL_MS : QR_TTL_MS));
     const paymentMethod: PaymentMethodParameters = bank
       ? {
@@ -486,13 +552,66 @@ paymentRoutes.post("/webhooks/xendit", async (c) => {
   const outcome = data.status === "SUCCEEDED" ? "settled" : data.status === "FAILED" ? "failed" : null;
   if (!outcome) return c.json({ received: true });
 
-  const ourId = idParam.safeParse(data.reference_id);
-  const match = data.payment_request_id
-    ? eq(payments.providerRef, data.payment_request_id)
-    : ourId.success
-      ? eq(payments.id, ourId.data)
+  await applyGatewayResult({
+    providerRef: data.payment_request_id ?? null,
+    paymentId: data.reference_id ?? null,
+    outcome,
+    amount: data.amount,
+    currency: data.currency,
+  });
+  return c.json({ received: true });
+});
+
+// Invoice (hosted checkout) callbacks are top-level snake_case JSON, not wrapped in "data".
+const invoiceWebhookInput = z.object({
+  id: z.string(),
+  external_id: z.string(),
+  status: z.string(),
+  amount: z.number(),
+  currency: z.string().default("IDR"),
+});
+
+// Configured separately in the Xendit dashboard (Invoices → paid/expired webhook), same callback token.
+paymentRoutes.post("/webhooks/xendit/invoice", async (c) => {
+  if (!webhookToken) return c.json({ error: "Webhook not configured" }, 503);
+  const token = c.req.header("x-callback-token");
+  if (!token || !sameSecret(token, webhookToken)) return c.json({ error: "Unauthorized" }, 401);
+
+  const parsed = invoiceWebhookInput.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ received: true });
+  const data = parsed.data;
+
+  const outcome =
+    data.status === "PAID" || data.status === "SETTLED" ? "settled" : data.status === "EXPIRED" ? "expired" : null;
+  if (!outcome) return c.json({ received: true });
+
+  await applyGatewayResult({
+    providerRef: data.id,
+    paymentId: data.external_id,
+    outcome,
+    amount: data.amount,
+    currency: data.currency,
+  });
+  return c.json({ received: true });
+});
+
+// Shared by the payment-request and invoice webhooks: settle or close one pending Xendit payment,
+// mark its order paid, and notify the outlet. Safe to call again for a repeated delivery.
+async function applyGatewayResult(result: {
+  providerRef: string | null;
+  paymentId: string | null;
+  outcome: "settled" | "failed" | "expired";
+  amount: number;
+  currency: string;
+}) {
+  // Our own payment id (reference_id / external_id) first; Xendit's id only as a fallback.
+  const ourId = idParam.safeParse(result.paymentId);
+  const match = ourId.success
+    ? eq(payments.id, ourId.data)
+    : result.providerRef
+      ? eq(payments.providerRef, result.providerRef)
       : null;
-  if (!match) return c.json({ received: true });
+  if (!match) return;
 
   const paid = await db.transaction(async (tx) => {
     const [payment] = await tx
@@ -503,11 +622,11 @@ paymentRoutes.post("/webhooks/xendit", async (c) => {
     // Unknown, or already handled by an earlier delivery of the same webhook.
     if (!payment || payment.status !== "pending") return null;
 
-    if (outcome === "failed") {
-      await tx.update(payments).set({ status: "failed" }).where(eq(payments.id, payment.id));
+    if (result.outcome !== "settled") {
+      await tx.update(payments).set({ status: result.outcome }).where(eq(payments.id, payment.id));
       return null;
     }
-    if (data.amount !== payment.amount || data.currency !== "IDR") {
+    if (result.amount !== payment.amount || result.currency !== "IDR") {
       console.error("xendit webhook amount mismatch", { paymentId: payment.id });
       return null;
     }
@@ -545,5 +664,4 @@ paymentRoutes.post("/webhooks/xendit", async (c) => {
       source: "table_qr",
     });
   }
-  return c.json({ received: true });
-});
+}

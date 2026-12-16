@@ -49,6 +49,8 @@ export const paymentMethod = pgEnum("payment_method", [
   "card_manual",
   "bank_transfer",
   "manual_transfer",
+  // Xendit hosted checkout (invoice): the customer picks e-wallet, card, etc. on Xendit's page
+  "xendit_checkout",
 ]);
 export const paymentStatus = pgEnum("payment_status", [
   "pending",
