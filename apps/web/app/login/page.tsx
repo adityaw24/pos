@@ -1,9 +1,27 @@
 "use client";
 
-import { Eye, EyeOff } from "lucide-react";
+import {
+  Banknote,
+  Eye,
+  EyeOff,
+  LoaderCircle,
+  Lock,
+  LogIn,
+  Mail,
+  ShieldCheck,
+  Store,
+  Zap,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
+
+const HIGHLIGHTS = [
+  { Icon: Zap, text: "Stok dan katalog sinkron realtime antar-kasir" },
+  { Icon: Banknote, text: "Hitung total, pajak, dan kembalian otomatis" },
+  { Icon: ShieldCheck, text: "Harga dan stok divalidasi di server" },
+];
 
 function loginErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -42,70 +60,128 @@ export default function LoginPage() {
     }
   }
 
+  const fieldClass =
+    "flex items-center gap-2 rounded-xl border border-border bg-background px-3 transition focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20";
+
   return (
-    <main className="flex flex-1 items-center justify-center p-6">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-sm space-y-4 rounded-xl border border-black/10 p-6 shadow-sm dark:border-white/15"
-      >
-        <h1 className="text-xl font-semibold">Masuk ke POS</h1>
-
-        <label className="block space-y-1">
-          <span className="text-sm">Email</span>
-          <input
-            name="email"
-            type="email"
-            autoComplete="email"
-            required
-            className="w-full rounded-md border border-black/15 bg-transparent px-3 py-2 dark:border-white/20"
-          />
-        </label>
-
-        <div className="space-y-1">
-          <label htmlFor="password" className="block text-sm">
-            Password
-          </label>
-          <div className="relative">
-            <input
-              id="password"
-              name="password"
-              type={showPassword ? "text" : "password"}
-              autoComplete="current-password"
-              required
-              minLength={8}
-              className="w-full rounded-md border border-black/15 bg-transparent py-2 pr-11 pl-3 dark:border-white/20"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword((value) => !value)}
-              aria-controls="password"
-              aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
-              title={showPassword ? "Sembunyikan password" : "Tampilkan password"}
-              className="absolute inset-y-0 right-0 flex items-center px-3 opacity-70 hover:opacity-100"
-            >
-              {showPassword ? (
-                <EyeOff className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <Eye className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
-          </div>
+    <main className="grid min-h-dvh flex-1 lg:grid-cols-2">
+      <section className="relative hidden overflow-hidden bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 p-12 text-white lg:flex lg:flex-col lg:justify-between">
+        <div
+          className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/10 blur-3xl"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-teal-300/20 blur-3xl"
+          aria-hidden="true"
+        />
+        <div className="relative flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25 backdrop-blur">
+            <Store className="h-6 w-6" aria-hidden="true" />
+          </span>
+          <span className="text-lg font-semibold">POS Kasir</span>
         </div>
+        <div className="relative max-w-md space-y-6">
+          <h2 className="text-4xl font-bold leading-tight tracking-tight">
+            Kasir cepat untuk kafe dan restoran.
+          </h2>
+          <ul className="space-y-3">
+            {HIGHLIGHTS.map(({ Icon, text }) => (
+              <li key={text} className="flex items-center gap-3 text-white/90">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/15">
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                </span>
+                {text}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="relative text-sm text-white/60">Portofolio · Next.js, Bun, Hono, Postgres</p>
+      </section>
 
-        {error && (
-          <p role="alert" className="text-sm text-red-600">
-            {error}
-          </p>
-        )}
+      <section className="relative flex flex-col items-center justify-center p-6 sm:p-10">
+        <ThemeToggle className="absolute right-4 top-4 sm:right-6 sm:top-6" />
 
-        <button
-          type="submit"
-          disabled={pending}
-          className="w-full rounded-md bg-black px-3 py-2 font-medium text-white disabled:opacity-50 dark:bg-white dark:text-black"
-        >
-          {pending ? "Memproses..." : "Masuk"}
-        </button>
-      </form>
+        <div className="w-full max-w-sm space-y-8">
+          <div className="space-y-3">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg shadow-primary/25 lg:hidden">
+              <Store className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <h1 className="text-2xl font-bold tracking-tight">Masuk ke POS</h1>
+            <p className="text-sm text-muted">Gunakan akun yang dibuat oleh owner outlet.</p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="email" className="block text-sm font-medium">
+                Email
+              </label>
+              <div className={fieldClass}>
+                <Mail className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                <input
+                  id="email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  placeholder="nama@contoh.com"
+                  className="w-full bg-transparent py-2.5 outline-none placeholder:text-muted/60"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="password" className="block text-sm font-medium">
+                Password
+              </label>
+              <div className={fieldClass}>
+                <Lock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                <input
+                  id="password"
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  required
+                  minLength={8}
+                  className="w-full bg-transparent py-2.5 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((value) => !value)}
+                  aria-controls="password"
+                  aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+                  title={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+                  className="-mr-1 rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={pending}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {pending ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <LogIn className="h-4 w-4" aria-hidden="true" />
+              )}
+              {pending ? "Memproses..." : "Masuk"}
+            </button>
+          </form>
+        </div>
+      </section>
     </main>
   );
 }
