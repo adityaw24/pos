@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Check, LoaderCircle, Percent, Store } from "lucide-react";
+import { ArrowLeft, Check, Dices, KeyRound, LoaderCircle, Percent, Power, Store, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
@@ -17,6 +17,54 @@ type Me = {
 type OutletSettings = { name: string; taxRateBps: number; serviceChargeBps: number };
 
 type OutletForm = { name: string; tax: string; service: string };
+
+type StaffRole = "admin" | "cashier" | "kitchen";
+
+type StaffUser = {
+  id: string;
+  name: string;
+  email: string;
+  role: Me["role"];
+  active: boolean;
+};
+
+type StaffForm = { name: string; email: string; role: StaffRole; password: string };
+
+const EMPTY_STAFF: StaffForm = { name: "", email: "", role: "cashier", password: "" };
+
+const ROLE_LABEL: Record<Me["role"], string> = {
+  owner: "Owner",
+  admin: "Admin",
+  cashier: "Kasir",
+  kitchen: "Dapur",
+};
+
+const STAFF_ROLES: StaffRole[] = ["cashier", "kitchen", "admin"];
+
+const MIN_PASSWORD = 8;
+
+// Readable temporary password (no 0/O/1/l); the owner hands it over and the employee changes it.
+function randomPassword(): string {
+  const chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (byte) => chars[byte % chars.length]).join("");
+}
+
+function staffErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    if (err.status === 409 && err.message === "Email already used") return "Email sudah dipakai akun lain.";
+    if (err.status === 409) return "Akun ini tidak bisa diubah dari sini.";
+    if (err.status === 403) return "Hanya owner yang bisa mengelola karyawan.";
+    if (err.status === 400) {
+      return `Periksa isian: nama wajib, email valid, password minimal ${MIN_PASSWORD} karakter.`;
+    }
+    if (err.status === 404) return "Akun tidak ditemukan. Muat ulang halaman.";
+  }
+  return fallback;
+}
+
+const sortStaff = (rows: StaffUser[]) =>
+  [...rows].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "id"));
 
 // Same cap as the API (5000 bps).
 const MAX_PERCENT = 50;
@@ -51,6 +99,14 @@ export default function PengaturanPage() {
   const [saving, setSaving] = useState(false);
   const [outletError, setOutletError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [staff, setStaff] = useState<StaffUser[] | null>(null);
+  const [staffForm, setStaffForm] = useState<StaffForm>(EMPTY_STAFF);
+  const [creating, setCreating] = useState(false);
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [staffNotice, setStaffNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [resetId, setResetId] = useState<string | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
 
   useEffect(() => {
     let ignore = false;
@@ -59,8 +115,13 @@ export default function PengaturanPage() {
         if (ignore) return;
         setMe(user);
         if (user.role !== "owner" && user.role !== "admin") return;
-        const settings = await api<OutletSettings>("/api/outlet/settings");
-        if (!ignore) setForm(toForm(settings));
+        const [settings, rows] = await Promise.all([
+          api<OutletSettings>("/api/outlet/settings"),
+          api<StaffUser[]>("/api/users"),
+        ]);
+        if (ignore) return;
+        setForm(toForm(settings));
+        setStaff(sortStaff(rows));
       })
       .catch((err: unknown) => {
         if (ignore) return;
@@ -115,6 +176,94 @@ export default function PengaturanPage() {
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  function handleStaffFailure(err: unknown, fallback: string) {
+    if (err instanceof ApiError && err.status === 401) {
+      router.replace("/login");
+      return;
+    }
+    setStaffError(staffErrorMessage(err, fallback));
+  }
+
+  function replaceStaff(row: StaffUser) {
+    setStaff((prev) => (prev ? sortStaff(prev.map((user) => (user.id === row.id ? row : user))) : prev));
+  }
+
+  async function createStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (creating) return;
+    if (!staffForm.name.trim() || !staffForm.email.trim()) {
+      setStaffError("Nama dan email wajib diisi.");
+      return;
+    }
+    if (staffForm.password.length < MIN_PASSWORD) {
+      setStaffError(`Password minimal ${MIN_PASSWORD} karakter.`);
+      return;
+    }
+    setCreating(true);
+    setStaffError(null);
+    setStaffNotice(null);
+    try {
+      const row = await api<StaffUser>("/api/users", {
+        method: "POST",
+        body: JSON.stringify({ ...staffForm, name: staffForm.name.trim(), email: staffForm.email.trim() }),
+      });
+      setStaff((prev) => sortStaff([...(prev ?? []), row]));
+      setStaffForm(EMPTY_STAFF);
+      setStaffNotice(`Akun ${row.email} dibuat. Berikan password awalnya secara pribadi.`);
+    } catch (err) {
+      handleStaffFailure(err, "Gagal membuat akun. Coba lagi.");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function updateStaff(user: StaffUser, patch: { role?: StaffRole; active?: boolean }) {
+    if (busyId) return;
+    if (patch.active === false && !window.confirm(`Nonaktifkan ${user.name}? Akun ini langsung keluar dari semua perangkat.`)) {
+      return;
+    }
+    setBusyId(user.id);
+    setStaffError(null);
+    setStaffNotice(null);
+    try {
+      replaceStaff(await api<StaffUser>(`/api/users/${user.id}`, { method: "PATCH", body: JSON.stringify(patch) }));
+    } catch (err) {
+      handleStaffFailure(err, "Gagal menyimpan perubahan. Coba lagi.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function openReset(user: StaffUser) {
+    setResetId(user.id);
+    setResetPassword(randomPassword());
+    setStaffError(null);
+    setStaffNotice(null);
+  }
+
+  async function submitReset(user: StaffUser) {
+    if (busyId) return;
+    if (resetPassword.length < MIN_PASSWORD) {
+      setStaffError(`Password minimal ${MIN_PASSWORD} karakter.`);
+      return;
+    }
+    setBusyId(user.id);
+    setStaffError(null);
+    try {
+      await api(`/api/users/${user.id}/reset-password`, {
+        method: "POST",
+        body: JSON.stringify({ password: resetPassword }),
+      });
+      setResetId(null);
+      setResetPassword("");
+      setStaffNotice(`Password ${user.name} diganti dan semua sesinya dikeluarkan. Minta dia segera menggantinya.`);
+    } catch (err) {
+      handleStaffFailure(err, "Gagal reset password. Coba lagi.");
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -251,6 +400,229 @@ export default function PengaturanPage() {
                     </button>
                   </div>
                 )}
+              </form>
+            )}
+          </section>
+        )}
+
+        {me && (me.role === "owner" || me.role === "admin") && (
+          <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Users className="h-4 w-4 text-primary" aria-hidden="true" />
+              Karyawan
+            </h2>
+            <p className="mt-1 text-xs text-muted">
+              Kasir bisa transaksi dan antrean, dapur hanya layar dapur, admin bisa kelola produk dan meja.
+              {!isOwner && " Hanya owner yang bisa menambah atau mengubah akun."}
+            </p>
+
+            {staffError && (
+              <p role="alert" className="mt-3 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                {staffError}
+              </p>
+            )}
+            {staffNotice && (
+              <p role="status" className="mt-3 rounded-lg bg-primary-soft px-3 py-2 text-sm text-primary">
+                {staffNotice}
+              </p>
+            )}
+
+            {!staff ? (
+              <div className="mt-4 h-32 animate-pulse rounded-xl bg-surface-2" />
+            ) : (
+              <ul className="mt-4 divide-y divide-border">
+                {staff.map((user) => {
+                  const editable = isOwner && user.role !== "owner" && user.id !== me.id;
+                  const busy = busyId === user.id;
+                  return (
+                    <li key={user.id} className={`space-y-2 py-3 ${user.active ? "" : "opacity-60"}`}>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">
+                            {user.name}
+                            {user.id === me.id && <span className="text-muted"> (kamu)</span>}
+                          </p>
+                          <p className="truncate text-xs text-muted">{user.email}</p>
+                        </div>
+                        {editable ? (
+                          <>
+                            <label htmlFor={`role-${user.id}`} className="sr-only">
+                              Role {user.name}
+                            </label>
+                            <select
+                              id={`role-${user.id}`}
+                              value={user.role}
+                              disabled={busy}
+                              onChange={(event) => updateStaff(user, { role: event.target.value as StaffRole })}
+                              className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm outline-none focus:border-primary"
+                            >
+                              {STAFF_ROLES.map((role) => (
+                                <option key={role} value={role}>
+                                  {ROLE_LABEL[role]}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => (resetId === user.id ? setResetId(null) : openReset(user))}
+                              aria-label={`Reset password ${user.name}`}
+                              title="Reset password"
+                              className="rounded-lg border border-border p-1.5 transition-colors hover:bg-surface-2 disabled:opacity-50"
+                            >
+                              <KeyRound className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => updateStaff(user, { active: !user.active })}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                                user.active
+                                  ? "border-border hover:bg-danger-soft hover:text-danger"
+                                  : "border-primary/40 text-primary hover:bg-primary-soft"
+                              }`}
+                            >
+                              {busy ? (
+                                <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              {user.active ? "Nonaktifkan" : "Aktifkan"}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-semibold">
+                            {ROLE_LABEL[user.role]}
+                            {!user.active && " · nonaktif"}
+                          </span>
+                        )}
+                      </div>
+                      {resetId === user.id && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-background p-3">
+                          <label htmlFor={`reset-${user.id}`} className="text-xs font-medium">
+                            Password sementara
+                          </label>
+                          <input
+                            id={`reset-${user.id}`}
+                            value={resetPassword}
+                            onChange={(event) => setResetPassword(event.target.value)}
+                            autoComplete="off"
+                            spellCheck={false}
+                            className="min-w-0 flex-1 rounded-lg border border-border bg-surface px-2 py-1.5 font-mono text-sm outline-none focus:border-primary"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setResetPassword(randomPassword())}
+                            aria-label="Buat password acak"
+                            title="Acak"
+                            className="rounded-lg border border-border p-1.5 hover:bg-surface-2"
+                          >
+                            <Dices className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => submitReset(user)}
+                            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
+                          >
+                            Simpan password
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {isOwner && (
+              <form onSubmit={createStaff} className="mt-4 space-y-3 rounded-xl bg-background p-4" noValidate>
+                <p className="flex items-center gap-2 text-sm font-medium">
+                  <UserPlus className="h-4 w-4 text-primary" aria-hidden="true" />
+                  Tambah karyawan
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label htmlFor="staff-name" className="block text-xs font-medium">
+                      Nama
+                    </label>
+                    <input
+                      id="staff-name"
+                      value={staffForm.name}
+                      maxLength={80}
+                      onChange={(event) => setStaffForm((prev) => ({ ...prev, name: event.target.value }))}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="staff-email" className="block text-xs font-medium">
+                      Email (untuk login & lupa password)
+                    </label>
+                    <input
+                      id="staff-email"
+                      type="email"
+                      autoComplete="off"
+                      value={staffForm.email}
+                      onChange={(event) => setStaffForm((prev) => ({ ...prev, email: event.target.value }))}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="staff-role" className="block text-xs font-medium">
+                      Role
+                    </label>
+                    <select
+                      id="staff-role"
+                      value={staffForm.role}
+                      onChange={(event) => setStaffForm((prev) => ({ ...prev, role: event.target.value as StaffRole }))}
+                      className={inputClass}
+                    >
+                      {STAFF_ROLES.map((role) => (
+                        <option key={role} value={role}>
+                          {ROLE_LABEL[role]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="staff-password" className="block text-xs font-medium">
+                      Password awal (min. {MIN_PASSWORD} karakter)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="staff-password"
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        value={staffForm.password}
+                        onChange={(event) => setStaffForm((prev) => ({ ...prev, password: event.target.value }))}
+                        className={`${inputClass} font-mono`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setStaffForm((prev) => ({ ...prev, password: randomPassword() }))}
+                        aria-label="Buat password acak"
+                        title="Acak"
+                        className="shrink-0 rounded-xl border border-border px-3 hover:bg-surface-2"
+                      >
+                        <Dices className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={creating}
+                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    {creating ? (
+                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <UserPlus className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    Tambah
+                  </button>
+                </div>
               </form>
             )}
           </section>

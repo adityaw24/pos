@@ -9,6 +9,7 @@ import { catalog, setCatalogPublisher } from "./routes/catalog";
 import { createOrderRoutes } from "./routes/orders";
 import { paymentRoutes, setPaymentPublisher } from "./routes/payments";
 import { reportRoutes } from "./routes/reports";
+import { userRoutes } from "./routes/users";
 import { shiftRoutes } from "./routes/shifts";
 import { tableRoutes } from "./routes/tables";
 import { rateLimit } from "./rate-limit";
@@ -125,6 +126,7 @@ app.route("/api", shiftRoutes);
 app.route("/api", tableRoutes);
 app.route("/api", paymentRoutes);
 app.route("/api", reportRoutes);
+app.route("/api", userRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 
