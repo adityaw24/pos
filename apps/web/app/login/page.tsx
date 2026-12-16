@@ -100,7 +100,6 @@ export default function LoginPage() {
             ))}
           </ul>
         </div>
-        <p className="relative text-sm text-white/60">Portofolio · Next.js, Bun, Hono, Postgres</p>
       </section>
 
       <section className="relative flex flex-col items-center justify-center p-6 sm:p-10">
