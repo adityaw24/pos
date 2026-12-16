@@ -13,6 +13,7 @@ import {
   Store,
   Zap,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -134,9 +135,14 @@ export default function LoginPage() {
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="password" className="block text-sm font-medium">
-                Password
-              </label>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="password" className="block text-sm font-medium">
+                  Password
+                </label>
+                <Link href="/lupa-password" className="text-xs font-medium text-primary hover:underline">
+                  Lupa password?
+                </Link>
+              </div>
               <div className={fieldClass}>
                 <Lock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
                 <input
