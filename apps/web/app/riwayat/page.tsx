@@ -1,0 +1,471 @@
+"use client";
+
+import {
+  ArrowLeft,
+  CalendarDays,
+  ChevronRight,
+  LoaderCircle,
+  ReceiptText,
+  ShoppingBag,
+  TrendingUp,
+  Wallet,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { api, ApiError } from "@/lib/api";
+
+type OrderRow = {
+  id: string;
+  invoiceNo: string;
+  source: "pos" | "table_qr";
+  status: string;
+  paymentStatus: string;
+  total: number;
+  cashierName: string | null;
+  createdAt: string;
+};
+
+type OrderPage = { orders: OrderRow[]; nextCursor: string | null };
+
+type OrderDetail = {
+  order: OrderRow & {
+    subtotal: number;
+    discount: number;
+    serviceCharge: number;
+    tax: number;
+    note: string | null;
+    paidAt: string | null;
+  };
+  items: { productId: string | null; name: string; unitPrice: number; qty: number; lineTotal: number }[];
+  payments: {
+    method: "cash" | "qris" | "card_manual";
+    status: string;
+    amount: number;
+    cashReceived: number | null;
+    changeAmount: number | null;
+  }[];
+};
+
+const PAGE_SIZE = 50;
+const TIME_ZONE = "Asia/Jakarta";
+
+const rupiah = new Intl.NumberFormat("id-ID", {
+  style: "currency",
+  currency: "IDR",
+  maximumFractionDigits: 0,
+});
+const formatRupiah = (value: number) => rupiah.format(value);
+
+const timeFormat = new Intl.DateTimeFormat("id-ID", {
+  timeZone: TIME_ZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const dateTimeFormat = new Intl.DateTimeFormat("id-ID", {
+  timeZone: TIME_ZONE,
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+const longDateFormat = new Intl.DateTimeFormat("id-ID", {
+  timeZone: TIME_ZONE,
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+// Same calendar day as the API's ?date= filter (WIB), identical on server and client render.
+const todayWib = () => new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(new Date());
+
+const STATUS_LABEL: Record<string, { text: string; tone: string }> = {
+  paid: { text: "Lunas", tone: "bg-primary-soft text-primary" },
+  served: { text: "Selesai", tone: "bg-primary-soft text-primary" },
+  pending_payment: { text: "Menunggu bayar", tone: "bg-warning-soft text-warning" },
+  preparing: { text: "Diproses", tone: "bg-warning-soft text-warning" },
+  ready: { text: "Siap", tone: "bg-primary-soft text-primary" },
+  cancelled: { text: "Batal", tone: "bg-danger-soft text-danger" },
+  expired: { text: "Kedaluwarsa", tone: "bg-surface-2 text-muted" },
+};
+
+const METHOD_LABEL: Record<string, string> = {
+  cash: "Tunai",
+  qris: "QRIS",
+  card_manual: "Kartu",
+};
+
+function StatusBadge({ status }: { status: string }) {
+  const label = STATUS_LABEL[status] ?? { text: status, tone: "bg-surface-2 text-muted" };
+  return (
+    <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${label.tone}`}>
+      {label.text}
+    </span>
+  );
+}
+
+export default function RiwayatPage() {
+  const router = useRouter();
+  const [date, setDate] = useState(todayWib);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [orders, setOrders] = useState<OrderRow[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const latestDetailId = useRef<string | null>(null);
+
+  const handleAuthError = useCallback(
+    (err: unknown) => {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        router.replace("/login");
+        return true;
+      }
+      return false;
+    },
+    [router],
+  );
+
+  useEffect(() => {
+    let ignore = false;
+    api<OrderPage>(`/api/orders?date=${date}&limit=${PAGE_SIZE}`)
+      .then((page) => {
+        if (ignore) return;
+        setOrders(page.orders);
+        setNextCursor(page.nextCursor);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (ignore || handleAuthError(err)) return;
+        setLoadError("Gagal memuat riwayat transaksi.");
+        setLoading(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [date, reloadKey, handleAuthError]);
+
+  function changeDate(value: string) {
+    if (!value || value === date) return;
+    setDate(value);
+    setOrders([]);
+    setNextCursor(null);
+    setLoadError(null);
+    setLoading(true);
+  }
+
+  function retry() {
+    setLoadError(null);
+    setLoading(true);
+    setReloadKey((key) => key + 1);
+  }
+
+  async function loadMore() {
+    if (!nextCursor) return;
+    setLoadingMore(true);
+    try {
+      const page = await api<OrderPage>(
+        `/api/orders?date=${date}&limit=${PAGE_SIZE}&before=${encodeURIComponent(nextCursor)}`,
+      );
+      setOrders((prev) => [...prev, ...page.orders]);
+      setNextCursor(page.nextCursor);
+    } catch (err) {
+      if (!handleAuthError(err)) setLoadError("Gagal memuat transaksi berikutnya.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  function openDetail(id: string) {
+    latestDetailId.current = id;
+    setDetailId(id);
+    setDetail(null);
+    setDetailError(null);
+    api<OrderDetail>(`/api/orders/${id}`)
+      .then((data) => {
+        if (latestDetailId.current === id) setDetail(data);
+      })
+      .catch((err: unknown) => {
+        if (latestDetailId.current !== id || handleAuthError(err)) return;
+        setDetailError("Gagal memuat detail transaksi.");
+      });
+  }
+
+  function closeDetail() {
+    latestDetailId.current = null;
+    setDetailId(null);
+  }
+
+  const paidOrders = orders.filter((order) => order.paymentStatus === "paid");
+  const revenue = paidOrders.reduce((sum, order) => sum + order.total, 0);
+  const average = paidOrders.length > 0 ? Math.round(revenue / paidOrders.length) : 0;
+
+  const stats = [
+    { label: "Transaksi", value: String(paidOrders.length), Icon: ShoppingBag, tone: "bg-surface-2 text-foreground" },
+    { label: "Omzet", value: formatRupiah(revenue), Icon: Wallet, tone: "bg-primary-soft text-primary" },
+    { label: "Rata-rata", value: formatRupiah(average), Icon: TrendingUp, tone: "bg-warning-soft text-warning" },
+  ];
+
+  return (
+    <div className="flex min-h-dvh flex-1 flex-col">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-surface/85 px-4 py-3 backdrop-blur sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <Link
+            href="/kasir"
+            aria-label="Kembali ke kasir"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-surface transition-colors hover:bg-surface-2"
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          </Link>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold leading-tight">Riwayat Transaksi</h1>
+            <p className="truncate text-xs text-muted">
+              {longDateFormat.format(new Date(`${date}T12:00:00+07:00`))}
+            </p>
+          </div>
+        </div>
+        <ThemeToggle />
+      </header>
+
+      <main className="flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <label htmlFor="date" className="sr-only">
+            Tanggal
+          </label>
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+            <CalendarDays className="h-4 w-4 text-muted" aria-hidden="true" />
+            <input
+              id="date"
+              type="date"
+              value={date}
+              max={todayWib()}
+              onChange={(event) => changeDate(event.target.value)}
+              className="bg-transparent py-2 text-sm font-medium outline-none"
+            />
+          </div>
+          {date !== todayWib() && (
+            <button
+              type="button"
+              onClick={() => changeDate(todayWib())}
+              className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+            >
+              Hari ini
+            </button>
+          )}
+        </div>
+
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+          {stats.map(({ label, value, Icon, tone }) => (
+            <div
+              key={label}
+              className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-4 shadow-sm"
+            >
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
+                <Icon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <dt className="text-xs text-muted">{label}</dt>
+                <dd className="truncate text-xl font-bold tabular-nums">
+                  {loading ? "…" : value}
+                </dd>
+              </div>
+            </div>
+          ))}
+        </dl>
+        {nextCursor && (
+          <p className="text-xs text-muted">
+            Ringkasan dihitung dari transaksi yang sudah dimuat. Muat semua untuk angka lengkap.
+          </p>
+        )}
+
+        {loadError ? (
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-surface p-8 text-center">
+            <p role="alert" className="text-sm font-medium text-danger">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={retry}
+              className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : loading ? (
+          <p className="animate-pulse py-10 text-center text-sm text-muted">Memuat transaksi...</p>
+        ) : orders.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-surface p-10 text-center">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-2">
+              <ReceiptText className="h-6 w-6 text-muted" aria-hidden="true" />
+            </span>
+            <p className="text-sm text-muted">Belum ada transaksi di tanggal ini.</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface shadow-sm">
+              {orders.map((order) => (
+                <li key={order.id}>
+                  <button
+                    type="button"
+                    onClick={() => openDetail(order.id)}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:bg-surface-2 focus-visible:outline-none sm:gap-4"
+                  >
+                    <span className="w-12 shrink-0 text-sm font-semibold tabular-nums">
+                      {timeFormat.format(new Date(order.createdAt))}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-mono text-sm">{order.invoiceNo}</span>
+                      <span className="block truncate text-xs text-muted">
+                        {order.cashierName ?? "—"}
+                        {order.source === "table_qr" ? " · Order meja" : ""}
+                      </span>
+                    </span>
+                    <span className="hidden sm:block">
+                      <StatusBadge status={order.status} />
+                    </span>
+                    <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
+                      {formatRupiah(order.total)}
+                    </span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {nextCursor && (
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-border bg-surface px-4 py-2.5 text-sm font-medium transition-colors hover:bg-surface-2 disabled:opacity-60"
+              >
+                {loadingMore && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                Muat lebih banyak
+              </button>
+            )}
+          </div>
+        )}
+      </main>
+
+      {detailId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="order-detail-title"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeDetail();
+          }}
+          className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-border bg-surface shadow-2xl sm:rounded-3xl">
+            <div className="flex items-center justify-between border-b border-border px-6 py-4">
+              <h2 id="order-detail-title" className="flex items-center gap-2 text-lg font-semibold">
+                <ReceiptText className="h-5 w-5 text-primary" aria-hidden="true" />
+                Detail transaksi
+              </h2>
+              <button
+                type="button"
+                onClick={closeDetail}
+                autoFocus
+                aria-label="Tutup"
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-5 overflow-y-auto px-6 py-5">
+              {detailError ? (
+                <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                  {detailError}
+                </p>
+              ) : !detail ? (
+                <p className="animate-pulse py-8 text-center text-sm text-muted">Memuat detail...</p>
+              ) : (
+                <>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="font-mono text-sm">{detail.order.invoiceNo}</p>
+                      <StatusBadge status={detail.order.status} />
+                    </div>
+                    <p className="text-xs text-muted">
+                      {dateTimeFormat.format(new Date(detail.order.createdAt))} · Kasir{" "}
+                      {detail.order.cashierName ?? "—"}
+                    </p>
+                  </div>
+
+                  <ul className="space-y-2">
+                    {detail.items.map((item, index) => (
+                      <li key={`${item.productId ?? "x"}-${index}`} className="flex justify-between gap-3 text-sm">
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">{item.name}</span>
+                          <span className="text-xs text-muted tabular-nums">
+                            {item.qty} × {formatRupiah(item.unitPrice)}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-medium tabular-nums">
+                          {formatRupiah(item.lineTotal)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <dl className="space-y-1.5 rounded-2xl bg-background p-4 text-sm tabular-nums">
+                    <div className="flex justify-between text-muted">
+                      <dt>Subtotal</dt>
+                      <dd>{formatRupiah(detail.order.subtotal)}</dd>
+                    </div>
+                    {detail.order.discount > 0 && (
+                      <div className="flex justify-between text-muted">
+                        <dt>Diskon</dt>
+                        <dd>−{formatRupiah(detail.order.discount)}</dd>
+                      </div>
+                    )}
+                    {detail.order.serviceCharge > 0 && (
+                      <div className="flex justify-between text-muted">
+                        <dt>Service</dt>
+                        <dd>{formatRupiah(detail.order.serviceCharge)}</dd>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-muted">
+                      <dt>Pajak</dt>
+                      <dd>{formatRupiah(detail.order.tax)}</dd>
+                    </div>
+                    <div className="flex items-baseline justify-between border-t border-border pt-2">
+                      <dt className="font-semibold">Total</dt>
+                      <dd className="text-xl font-bold">{formatRupiah(detail.order.total)}</dd>
+                    </div>
+                  </dl>
+
+                  {detail.payments.map((payment, index) => (
+                    <dl key={index} className="space-y-1.5 text-sm tabular-nums">
+                      <div className="flex justify-between">
+                        <dt className="font-medium">{METHOD_LABEL[payment.method] ?? payment.method}</dt>
+                        <dd>{formatRupiah(payment.cashReceived ?? payment.amount)}</dd>
+                      </div>
+                      {payment.changeAmount != null && (
+                        <div className="flex justify-between text-primary">
+                          <dt>Kembalian</dt>
+                          <dd className="font-semibold">{formatRupiah(payment.changeAmount)}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  ))}
+
+                  {detail.order.note && (
+                    <p className="rounded-lg bg-surface-2 px-3 py-2 text-sm text-muted">{detail.order.note}</p>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
