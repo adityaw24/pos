@@ -12,7 +12,7 @@ import { reportRoutes } from "./routes/reports";
 import { userRoutes } from "./routes/users";
 import { shiftRoutes } from "./routes/shifts";
 import { tableRoutes } from "./routes/tables";
-import { rateLimit } from "./rate-limit";
+import { clientIp, rateLimit } from "./rate-limit";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
@@ -78,6 +78,9 @@ app.use("/api/auth/*", async (c, next) => {
   }
   return next();
 });
+
+// Each request can send an email: cap per IP so the form can't be used to flood inboxes or the SMTP account.
+app.post("/api/auth/request-password-reset", rateLimit({ windowMs: 15 * 60_000, max: 5, key: clientIp }));
 
 app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw));
 
