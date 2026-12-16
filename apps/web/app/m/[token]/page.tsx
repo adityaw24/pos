@@ -5,6 +5,7 @@ import {
   Check,
   CircleCheck,
   Copy,
+  ImagePlus,
   Landmark,
   LoaderCircle,
   Minus,
@@ -39,6 +40,8 @@ type Menu = {
   table: { name: string };
   categories: { id: string; name: string }[];
   products: Product[];
+  // null when the outlet hasn't set an account: manual transfer is hidden then.
+  bankTransfer: { bankName: string; accountNumber: string; accountHolder: string } | null;
 };
 
 type LoadState =
@@ -108,8 +111,16 @@ function writeStoredOrders(token: string, orders: StoredOrder[]) {
   }
 }
 
-type PayMethod = "cash" | "qris" | "bank_transfer";
-type OnlineMethod = Exclude<PayMethod, "cash">;
+type PayMethod = "cash" | "qris" | "bank_transfer" | "manual_transfer";
+// Paid through the gateway (Xendit); manual transfers go through proof upload instead.
+type OnlineMethod = "qris" | "bank_transfer";
+
+type PaymentSummary = { id: string; method: string; status: string };
+
+type ManualStatus = "none" | "pending" | "failed";
+
+const PROOF_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_PROOF_BYTES = 5 * 1024 * 1024;
 
 // Same list the API accepts for virtual accounts.
 const BANKS = ["BCA", "BNI", "BRI", "MANDIRI", "PERMATA"] as const;
@@ -130,7 +141,22 @@ const PAY_OPTIONS: { id: PayMethod; label: string; hint: string; Icon: typeof Ba
   { id: "cash", label: "Tunai di kasir", hint: "Bayar kapan saja", Icon: Banknote },
   { id: "qris", label: "QRIS", hint: "E-wallet / m-banking", Icon: QrCode },
   { id: "bank_transfer", label: "Transfer VA", hint: "Virtual account bank", Icon: Landmark },
+  { id: "manual_transfer", label: "Transfer bank", hint: "Upload bukti", Icon: ImagePlus },
 ];
+
+function proofErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 413) return "Ukuran gambar maksimal 5 MB.";
+    if (err.status === 415) return "Format gambar harus JPEG, PNG, atau WebP.";
+    if (err.status === 409 && err.message === "Order cancelled") return "Pesanan ini dibatalkan.";
+    if (err.status === 409 && err.message === "Manual transfer is not available") {
+      return "Transfer manual sedang tidak tersedia. Pilih metode lain atau bayar di kasir.";
+    }
+    if (err.status === 409) return "Pesanan ini sudah lunas.";
+    if (err.status === 429) return "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.";
+  }
+  return "Bukti gagal dikirim. Periksa koneksi lalu coba lagi.";
+}
 
 // Mirrors the API limit per product line.
 const MAX_QTY = 50;
@@ -254,6 +280,10 @@ function TableMenu() {
   const [copied, setCopied] = useState(false);
   const [storedOrders, setStoredOrders] = useState<StoredOrder[]>([]);
   const [ordersOpen, setOrdersOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualStatus, setManualStatus] = useState<ManualStatus>("none");
+  const [manualUploading, setManualUploading] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
 
   useEffect(() => {
     let ignore = false;
@@ -343,6 +373,33 @@ function TableMenu() {
     };
   }, [trackOrder, placedId]);
 
+  const waitingForTransfer = placedId !== null && !paid && manualOpen && manualStatus === "pending";
+
+  // A cashier confirms (order becomes paid) or rejects (customer uploads again) the transfer proof.
+  useEffect(() => {
+    if (!waitingForTransfer || !placedId) return;
+    let ignore = false;
+    const timer = setInterval(() => {
+      api<{ paymentStatus: string; payments: PaymentSummary[] }>(`/api/public/orders/${placedId}/payments`)
+        .then((res) => {
+          if (ignore) return;
+          if (res.paymentStatus === "paid") {
+            setPaid(true);
+            return;
+          }
+          const latest = res.payments.find((p) => p.method === "manual_transfer");
+          if (latest?.status === "failed") setManualStatus("failed");
+        })
+        .catch(() => {
+          // transient network error: the next tick retries
+        });
+    }, PAYMENT_POLL_MS);
+    return () => {
+      ignore = true;
+      clearInterval(timer);
+    };
+  }, [waitingForTransfer, placedId]);
+
   // Drives the countdown; starts at 0 so nothing time-dependent renders before the first tick.
   useEffect(() => {
     if (!waitingForPayment) return;
@@ -365,6 +422,31 @@ function TableMenu() {
       setPaymentError(paymentErrorMessage(err));
     } finally {
       setPaymentLoading(false);
+    }
+  }
+
+  async function uploadProof(orderId: string, file: File) {
+    if (!PROOF_TYPES.includes(file.type)) {
+      setManualError("Format gambar harus JPEG, PNG, atau WebP.");
+      return;
+    }
+    if (file.size > MAX_PROOF_BYTES) {
+      const mb = (file.size / 1024 / 1024).toLocaleString("id-ID", { maximumFractionDigits: 1 });
+      setManualError(`Ukuran maksimal 5 MB (file ini ${mb} MB).`);
+      return;
+    }
+    setManualUploading(true);
+    setManualError(null);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      await api(`/api/public/orders/${orderId}/transfer-proof`, { method: "POST", body: form });
+      setManualStatus("pending");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.message === "Order already paid") setPaid(true);
+      setManualError(proofErrorMessage(err));
+    } finally {
+      setManualUploading(false);
     }
   }
 
@@ -457,17 +539,25 @@ function TableMenu() {
   const remainingMs =
     showPayment && payment?.expiresAt && now > 0 ? new Date(payment.expiresAt).getTime() - now : null;
 
+  const payOptions = PAY_OPTIONS.filter((option) => option.id !== "manual_transfer" || menu.bankTransfer !== null);
   const cancelled = placed?.order.status === "cancelled";
   const stepIndex = Math.max(
     0,
     KITCHEN_STEPS.findIndex((step) => step.status === placed?.order.status),
   );
 
+  function resetManual() {
+    setManualOpen(false);
+    setManualStatus("none");
+    setManualError(null);
+  }
+
   function closePlaced() {
     setPlaced(null);
     setPayment(null);
     setPaid(false);
     setPaymentError(null);
+    resetManual();
   }
 
   // Reopens an earlier order and picks up a QR/VA that is still waiting for payment.
@@ -479,13 +569,20 @@ function TableMenu() {
     setPaid(entry.order.paymentStatus === "paid");
     setPaymentError(null);
     setCopied(false);
-    api<{ paymentStatus: string; payments: OnlinePayment[] }>(`/api/public/orders/${orderId}/payments`)
+    resetManual();
+    api<{ paymentStatus: string; payments: PaymentSummary[] }>(`/api/public/orders/${orderId}/payments`)
       .then((res) => {
         if (res.paymentStatus === "paid") setPaid(true);
         const pending = res.payments.find(
           (p) => p.status === "pending" && (p.method === "qris" || p.method === "bank_transfer"),
         );
-        if (pending) setPayment(pending);
+        if (pending) setPayment(pending as OnlinePayment);
+        // Newest first: the latest manual transfer decides whether it's waiting or was rejected.
+        const manual = res.payments.find((p) => p.method === "manual_transfer");
+        if (manual && (manual.status === "pending" || manual.status === "failed")) {
+          setManualOpen(true);
+          setManualStatus(manual.status);
+        }
       })
       .catch(() => {
         // the dialog still works; the customer can create a new payment code
@@ -532,7 +629,12 @@ function TableMenu() {
       setCart({});
       setNote("");
       setSheetOpen(false);
-      if (payMethod !== "cash") void requestPayment(result.order.id, payMethod, bank);
+      resetManual();
+      if (payMethod === "qris" || payMethod === "bank_transfer") {
+        void requestPayment(result.order.id, payMethod, bank);
+      } else if (payMethod === "manual_transfer" && menu.bankTransfer) {
+        setManualOpen(true);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setState({ status: "invalid" });
@@ -841,8 +943,8 @@ function TableMenu() {
 
               <fieldset className="space-y-2">
                 <legend className="mb-1.5 block text-sm font-medium">Metode bayar</legend>
-                <div className="grid grid-cols-3 gap-2">
-                  {PAY_OPTIONS.map(({ id, label, hint, Icon }) => {
+                <div className={`grid gap-2 ${payOptions.length > 3 ? "grid-cols-2" : "grid-cols-3"}`}>
+                  {payOptions.map(({ id, label, hint, Icon }) => {
                     const active = payMethod === id;
                     return (
                       <label
@@ -891,7 +993,9 @@ function TableMenu() {
                 <Utensils className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 {payMethod === "cash"
                   ? "Pesanan langsung diproses dapur. Bayar tunai di kasir kapan saja, sebelum atau sesudah makan."
-                  : "Pesanan langsung diproses dapur. Kode pembayaran muncul setelah pesanan terkirim."}
+                  : payMethod === "manual_transfer"
+                    ? "Pesanan langsung diproses dapur. Rekening tujuan muncul setelah pesanan terkirim."
+                    : "Pesanan langsung diproses dapur. Kode pembayaran muncul setelah pesanan terkirim."}
               </p>
 
               {orderError && (
@@ -1038,6 +1142,106 @@ function TableMenu() {
                   <CircleCheck className="h-5 w-5" aria-hidden="true" />
                   Pembayaran diterima. Terima kasih!
                 </p>
+              ) : manualOpen && menu.bankTransfer ? (
+                <div className="space-y-3 rounded-2xl border border-border bg-background p-4 text-left">
+                  {manualStatus === "pending" ? (
+                    <p
+                      role="status"
+                      className="flex items-start gap-2 rounded-xl bg-primary-soft px-3 py-2.5 text-sm font-medium text-primary"
+                    >
+                      <LoaderCircle className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                      Bukti terkirim. Kasir sedang mengecek mutasi rekening.
+                    </p>
+                  ) : manualStatus === "failed" ? (
+                    <p role="alert" className="rounded-xl bg-warning-soft px-3 py-2.5 text-sm font-medium text-warning">
+                      Bukti ditolak kasir. Pastikan nominal dan rekening tujuan sesuai, lalu upload ulang.
+                    </p>
+                  ) : null}
+
+                  <dl className="space-y-1.5 text-sm">
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted">Bank</dt>
+                      <dd className="font-semibold">{menu.bankTransfer.bankName}</dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-muted">No. rekening</dt>
+                      <dd className="flex items-center gap-2">
+                        <span className="font-mono font-bold tracking-wider">{menu.bankTransfer.accountNumber}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyAccountNumber(menu.bankTransfer?.accountNumber ?? "")}
+                          aria-label="Salin nomor rekening"
+                          title="Salin"
+                          className="rounded-lg border border-border p-1.5 transition-colors hover:bg-surface-2"
+                        >
+                          {copied ? (
+                            <Check className="h-4 w-4 text-primary" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted">Atas nama</dt>
+                      <dd className="text-right font-semibold">{menu.bankTransfer.accountHolder}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3 border-t border-border pt-1.5">
+                      <dt className="text-muted">Jumlah</dt>
+                      <dd className="font-bold text-primary tabular-nums">{rupiah.format(placed.order.total)}</dd>
+                    </div>
+                  </dl>
+
+                  {(manualError ?? paymentError) && (
+                    <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                      {manualError ?? paymentError}
+                    </p>
+                  )}
+
+                  <label
+                    htmlFor="transfer-proof"
+                    className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/30 ${
+                      manualStatus === "pending"
+                        ? "border border-border bg-surface hover:bg-surface-2"
+                        : "bg-primary text-primary-foreground shadow-sm shadow-primary/25 hover:bg-primary-hover"
+                    } ${manualUploading ? "pointer-events-none opacity-60" : ""}`}
+                  >
+                    {manualUploading ? (
+                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    {manualUploading
+                      ? "Mengirim bukti..."
+                      : manualStatus === "pending"
+                        ? "Ganti bukti transfer"
+                        : "Upload bukti transfer"}
+                    <input
+                      id="transfer-proof"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={manualUploading}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (file) void uploadProof(placed.order.id, file);
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                  <p className="text-xs text-muted">
+                    Transfer tepat sesuai jumlah, lalu upload screenshot bukti (JPEG/PNG/WebP, maks. 5 MB).
+                  </p>
+                  {manualStatus !== "pending" && (
+                    <button
+                      type="button"
+                      onClick={resetManual}
+                      className="text-xs font-medium text-primary hover:underline"
+                    >
+                      Pilih metode lain
+                    </button>
+                  )}
+                </div>
               ) : paymentLoading ? (
                 <p className="flex items-center justify-center gap-2 rounded-2xl bg-background p-4 text-sm text-muted">
                   <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -1139,6 +1343,20 @@ function TableMenu() {
                       <Landmark className="h-4 w-4" aria-hidden="true" />
                       VA {bank}
                     </button>
+                    {menu.bankTransfer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentError(null);
+                          setCopied(false);
+                          setManualOpen(true);
+                        }}
+                        className="col-span-2 inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                      >
+                        <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                        Transfer bank + upload bukti
+                      </button>
+                    )}
                   </div>
                   <label htmlFor="va-bank-later" className="sr-only">
                     Bank virtual account
