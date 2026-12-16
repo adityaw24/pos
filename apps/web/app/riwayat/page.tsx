@@ -42,11 +42,12 @@ type OrderDetail = {
   };
   items: { productId: string | null; name: string; unitPrice: number; qty: number; lineTotal: number }[];
   payments: {
-    method: "cash" | "qris" | "card_manual";
+    method: string;
     status: string;
     amount: number;
     cashReceived: number | null;
     changeAmount: number | null;
+    paidAt: string | null;
   }[];
 };
 
@@ -85,10 +86,10 @@ const todayWib = () => new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE })
 
 const STATUS_LABEL: Record<string, { text: string; tone: string }> = {
   paid: { text: "Lunas", tone: "bg-primary-soft text-primary" },
-  served: { text: "Selesai", tone: "bg-primary-soft text-primary" },
+  served: { text: "Diantar", tone: "bg-primary-soft text-primary" },
   pending_payment: { text: "Menunggu bayar", tone: "bg-warning-soft text-warning" },
-  preparing: { text: "Diproses", tone: "bg-warning-soft text-warning" },
-  ready: { text: "Siap", tone: "bg-primary-soft text-primary" },
+  preparing: { text: "Diproses dapur", tone: "bg-warning-soft text-warning" },
+  ready: { text: "Siap diantar", tone: "bg-primary-soft text-primary" },
   cancelled: { text: "Batal", tone: "bg-danger-soft text-danger" },
   expired: { text: "Kedaluwarsa", tone: "bg-surface-2 text-muted" },
 };
@@ -97,6 +98,16 @@ const METHOD_LABEL: Record<string, string> = {
   cash: "Tunai",
   qris: "QRIS",
   card_manual: "Kartu",
+  bank_transfer: "Transfer VA",
+  manual_transfer: "Transfer manual",
+};
+
+// Payments that never brought money in are listed muted, so they aren't read as income.
+const PAYMENT_STATUS_LABEL: Record<string, string> = {
+  pending: "Menunggu",
+  failed: "Ditolak / gagal",
+  expired: "Kedaluwarsa",
+  refunded: "Dikembalikan",
 };
 
 function StatusBadge({ status }: { status: string }) {
@@ -104,6 +115,16 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${label.tone}`}>
       {label.text}
+    </span>
+  );
+}
+
+// Table orders go to the kitchen before they're paid, so the kitchen status alone doesn't say "paid".
+function UnpaidBadge({ order }: { order: Pick<OrderRow, "status" | "paymentStatus"> }) {
+  if (order.paymentStatus === "paid" || order.status === "cancelled" || order.status === "paid") return null;
+  return (
+    <span className="inline-flex rounded-full bg-danger-soft px-2.5 py-0.5 text-xs font-semibold text-danger">
+      Belum bayar
     </span>
   );
 }
@@ -375,7 +396,8 @@ function RiwayatContent() {
                         {order.source === "table_qr" ? " · Order meja" : ""}
                       </span>
                     </span>
-                    <span className="hidden sm:block">
+                    <span className="hidden items-center gap-1.5 sm:flex">
+                      <UnpaidBadge order={order} />
                       <StatusBadge status={order.status} />
                     </span>
                     <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
@@ -440,12 +462,25 @@ function RiwayatContent() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-3">
                       <p className="font-mono text-sm">{detail.order.invoiceNo}</p>
-                      <StatusBadge status={detail.order.status} />
+                      <span className="flex items-center gap-1.5">
+                        <UnpaidBadge order={detail.order} />
+                        <StatusBadge status={detail.order.status} />
+                      </span>
                     </div>
                     <p className="text-xs text-muted">
-                      {dateTimeFormat.format(new Date(detail.order.createdAt))} · Kasir{" "}
-                      {detail.order.cashierName ?? "—"}
+                      {dateTimeFormat.format(new Date(detail.order.createdAt))} ·{" "}
+                      {detail.order.cashierName
+                        ? `Kasir ${detail.order.cashierName}`
+                        : detail.order.paymentStatus === "paid"
+                          ? "Dibayar online"
+                          : "Kasir —"}
+                      {detail.order.source === "table_qr" ? " · Order meja" : ""}
                     </p>
+                    {detail.order.paidAt && (
+                      <p className="text-xs text-muted">
+                        Lunas {dateTimeFormat.format(new Date(detail.order.paidAt))}
+                      </p>
+                    )}
                   </div>
 
                   <ul className="space-y-2">
@@ -492,10 +527,22 @@ function RiwayatContent() {
                   </dl>
 
                   {detail.payments.map((payment, index) => (
-                    <dl key={index} className="space-y-1.5 text-sm tabular-nums">
-                      <div className="flex justify-between">
-                        <dt className="font-medium">{METHOD_LABEL[payment.method] ?? payment.method}</dt>
-                        <dd>{formatRupiah(payment.cashReceived ?? payment.amount)}</dd>
+                    <dl
+                      key={index}
+                      className={`space-y-1.5 text-sm tabular-nums ${payment.status === "settled" ? "" : "text-muted"}`}
+                    >
+                      <div className="flex justify-between gap-3">
+                        <dt className="font-medium">
+                          {METHOD_LABEL[payment.method] ?? payment.method}
+                          {payment.status !== "settled" && (
+                            <span className="ml-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-semibold">
+                              {PAYMENT_STATUS_LABEL[payment.status] ?? payment.status}
+                            </span>
+                          )}
+                        </dt>
+                        <dd className={payment.status === "settled" ? "" : "line-through"}>
+                          {formatRupiah(payment.cashReceived ?? payment.amount)}
+                        </dd>
                       </div>
                       {payment.changeAmount != null && (
                         <div className="flex justify-between text-primary">
