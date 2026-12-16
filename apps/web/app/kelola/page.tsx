@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Power,
+  QrCode,
   Tags,
   TriangleExclamationPoint,
   X,
@@ -462,6 +463,14 @@ export default function KelolaPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <ThemeToggle />
+          <Link
+            href="/meja"
+            aria-label="Kelola meja"
+            className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+          >
+            <QrCode className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Meja</span>
+          </Link>
           <button
             type="button"
             onClick={openCategoryDialog}
