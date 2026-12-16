@@ -12,6 +12,7 @@ import {
   Minus,
   Plus,
   ReceiptText,
+  Settings,
   ShoppingBag,
   SlidersHorizontal,
   Store,
@@ -218,7 +219,7 @@ export default function KasirPage() {
     onEvent: (event) => {
       if (event.type === "connected") setRealtime(true);
       if (event.type === "order.paid" || event.type === "product.updated") loadProducts();
-      if (event.type === "category.updated") loadAll();
+      if (event.type === "category.updated" || event.type === "outlet.updated") loadAll();
       if (event.type === "order.created" || event.type === "order.cancelled") loadProducts();
       if (
         canQueue &&
@@ -601,6 +602,14 @@ export default function KasirPage() {
               <span className="hidden md:inline">Kelola produk</span>
             </Link>
           )}
+          <Link
+            href="/pengaturan"
+            aria-label="Pengaturan"
+            title="Pengaturan"
+            className="inline-flex items-center rounded-xl border border-border bg-surface px-3 py-2 transition-colors hover:bg-surface-2"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+          </Link>
           <button
             type="button"
             onClick={handleLogout}

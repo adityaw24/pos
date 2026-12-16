@@ -328,6 +328,41 @@ catalog.patch("/outlet/bank", managers, async (c) => {
   return c.json(row);
 });
 
+// Rates in basis points (1100 = 11%). Only new orders use the new rates; past orders keep their totals.
+const outletSettingsInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  taxRateBps: z.number().int().min(0).max(5000),
+  serviceChargeBps: z.number().int().min(0).max(5000),
+});
+
+const settingsColumns = {
+  name: outlets.name,
+  taxRateBps: outlets.taxRateBps,
+  serviceChargeBps: outlets.serviceChargeBps,
+};
+
+catalog.get("/outlet/settings", managers, async (c) => {
+  const { outletId } = c.get("user");
+  const [row] = await db.select(settingsColumns).from(outlets).where(eq(outlets.id, outletId)).limit(1);
+  if (!row) return c.json({ error: "Not found" }, 404);
+  return c.json(row);
+});
+
+catalog.patch("/outlet/settings", requireAuth("owner"), async (c) => {
+  const parsed = outletSettingsInput.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json(invalid(parsed.error), 400);
+
+  const { outletId } = c.get("user");
+  const [row] = await db
+    .update(outlets)
+    .set(parsed.data)
+    .where(eq(outlets.id, outletId))
+    .returning(settingsColumns);
+  if (!row) return c.json({ error: "Not found" }, 404);
+  publish(outletId, { type: "outlet.updated" });
+  return c.json(row);
+});
+
 const qrTokenParam = z.string().regex(/^[A-Za-z0-9_-]{24}$/);
 
 // Public, no login: the menu a customer sees after scanning a table QR.
