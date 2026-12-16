@@ -180,7 +180,8 @@ export const products = pgTable(
     price: integer("price").notNull(),
     trackStock: boolean("track_stock").notNull().default(true),
     stock: integer("stock").notNull().default(0),
-    imageUrl: text("image_url"),
+    // object key in the Neon "uploads" bucket; the API returns a presigned URL, never the key's bytes
+    imageKey: text("image_key"),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
