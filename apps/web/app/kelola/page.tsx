@@ -1,9 +1,24 @@
 "use client";
 
+import {
+  ArrowLeft,
+  Check,
+  CircleCheck,
+  ImagePlus,
+  LoaderCircle,
+  Package,
+  Pencil,
+  Plus,
+  Power,
+  Tags,
+  TriangleExclamationPoint,
+  X,
+} from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
 type Me = {
@@ -58,6 +73,7 @@ const rupiah = new Intl.NumberFormat("id-ID", {
 // Mirrors the API limits; the server re-checks size and the real file bytes.
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const LOW_STOCK = 5;
 
 function imageUploadErrorMessage(err: unknown): string {
   if (err instanceof ApiError && err.status === 413) return "Gambar melebihi 5 MB.";
@@ -66,7 +82,10 @@ function imageUploadErrorMessage(err: unknown): string {
 }
 
 const inputClass =
-  "w-full rounded-md border border-black/15 bg-transparent px-3 py-2 dark:border-white/20";
+  "w-full rounded-xl border border-border bg-background px-3 py-2.5 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20 aria-[invalid=true]:border-danger";
+
+const labelClass = "block text-sm font-medium";
+const fieldErrorClass = "text-xs font-medium text-danger";
 
 function toDraft(product: Product): Draft {
   return {
@@ -118,6 +137,11 @@ export default function KelolaPage() {
   const [removeImage, setRemoveImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
+  const [categoryDialog, setCategoryDialog] = useState(false);
+  const [categoryEdits, setCategoryEdits] = useState<Record<string, string>>({});
+  const [newCategory, setNewCategory] = useState("");
+  const [categorySaving, setCategorySaving] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!imagePreview) return;
@@ -160,6 +184,11 @@ export default function KelolaPage() {
 
   const visibleProducts =
     activeCategory === "all" ? products : products.filter((p) => p.categoryId === activeCategory);
+
+  const activeCount = products.filter((p) => p.active).length;
+  const lowStockCount = products.filter(
+    (p) => p.active && p.trackStock && p.stock <= LOW_STOCK,
+  ).length;
 
   function upsertProduct(product: Product) {
     setProducts((prev) => {
@@ -287,6 +316,61 @@ export default function KelolaPage() {
     }
   }
 
+  function openCategoryDialog() {
+    setCategoryEdits({});
+    setNewCategory("");
+    setCategoryError(null);
+    setCategoryDialog(true);
+  }
+
+  function closeCategoryDialog() {
+    if (categorySaving) return;
+    setCategoryDialog(false);
+  }
+
+  async function saveCategory(target: Category | "new") {
+    const name = (target === "new" ? newCategory : (categoryEdits[target.id] ?? target.name)).trim();
+    if (!name) {
+      setCategoryError("Nama kategori wajib diisi.");
+      return;
+    }
+    const key = target === "new" ? "new" : target.id;
+    setCategorySaving(key);
+    setCategoryError(null);
+    try {
+      const saved =
+        target === "new"
+          ? await api<Category>("/api/categories", { method: "POST", body: JSON.stringify({ name }) })
+          : await api<Category>(`/api/categories/${target.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ name }),
+            });
+      setCategories((prev) => {
+        const exists = prev.some((c) => c.id === saved.id);
+        const next = exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved];
+        return next.sort((a, b) => a.name.localeCompare(b.name, "id"));
+      });
+      if (target === "new") {
+        setNewCategory("");
+      } else {
+        setCategoryEdits((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+      }
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      setCategoryError(
+        err instanceof ApiError && err.status === 403
+          ? "Akun ini tidak punya akses mengubah kategori."
+          : "Gagal menyimpan kategori. Coba lagi.",
+      );
+    } finally {
+      setCategorySaving(null);
+    }
+  }
+
   async function toggleActive(product: Product) {
     setTogglingId(product.id);
     try {
@@ -304,20 +388,22 @@ export default function KelolaPage() {
 
   if (loadError) {
     return (
-      <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-        <p role="alert" className="text-red-600">
-          {loadError}
-        </p>
-        <button
-          type="button"
-          onClick={() => {
-            setLoadError(null);
-            loadAll();
-          }}
-          className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/20"
-        >
-          Coba lagi
-        </button>
+      <main className="flex flex-1 items-center justify-center p-6">
+        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
+          <p role="alert" className="text-sm font-medium text-danger">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError(null);
+              loadAll();
+            }}
+            className="w-full rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+          >
+            Coba lagi
+          </button>
+        </div>
       </main>
     );
   }
@@ -325,130 +411,370 @@ export default function KelolaPage() {
   if (!me) {
     return (
       <main className="flex flex-1 items-center justify-center p-6">
-        <p>Memuat...</p>
+        <p className="animate-pulse text-sm text-muted">Memuat produk...</p>
       </main>
     );
   }
 
   if (me.role !== "owner" && me.role !== "admin") {
     return (
-      <main className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
-        <p>Halaman ini hanya untuk owner dan admin.</p>
-        <Link href="/kasir" className="text-sm underline">
-          Kembali ke kasir
-        </Link>
+      <main className="flex flex-1 items-center justify-center p-6">
+        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
+          <p className="text-sm">Halaman ini hanya untuk owner dan admin.</p>
+          <Link
+            href="/kasir"
+            className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Kembali ke kasir
+          </Link>
+        </div>
       </main>
     );
   }
 
+  const stats = [
+    { label: "Total produk", value: products.length, Icon: Package, tone: "bg-surface-2 text-foreground" },
+    { label: "Aktif", value: activeCount, Icon: CircleCheck, tone: "bg-primary-soft text-primary" },
+    {
+      label: `Stok ≤ ${LOW_STOCK}`,
+      value: lowStockCount,
+      Icon: TriangleExclamationPoint,
+      tone: "bg-warning-soft text-warning",
+    },
+  ];
+
   return (
-    <main className="mx-auto w-full max-w-5xl flex-1 space-y-4 p-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link href="/kasir" className="text-sm opacity-70 hover:opacity-100">
-            ← Kasir
+    <div className="flex min-h-dvh flex-1 flex-col">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-surface/85 px-4 py-3 backdrop-blur sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <Link
+            href="/kasir"
+            aria-label="Kembali ke kasir"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-surface transition-colors hover:bg-surface-2"
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </Link>
-          <h1 className="text-xl font-semibold">Kelola Produk</h1>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold leading-tight">Kelola Produk</h1>
+            <p className="text-xs text-muted">Katalog, harga, stok, dan gambar</p>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={() => openForm("new")}
-          className="rounded-md bg-black px-3 py-2 text-sm font-medium text-white dark:bg-white dark:text-black"
-        >
-          Tambah produk
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <ThemeToggle />
+          <button
+            type="button"
+            onClick={openCategoryDialog}
+            aria-label="Kelola kategori"
+            className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+          >
+            <Tags className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Kategori</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openForm("new")}
+            aria-label="Tambah produk"
+            className="inline-flex items-center gap-2 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground shadow-sm shadow-primary/25 transition hover:bg-primary-hover"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Tambah produk</span>
+          </button>
+        </div>
       </header>
 
-      <nav className="flex flex-wrap gap-2" aria-label="Kategori">
-        {[{ id: "all", name: "Semua" }, ...categories].map((category) => (
-          <button
-            key={category.id}
-            type="button"
-            onClick={() => setActiveCategory(category.id)}
-            aria-pressed={activeCategory === category.id}
-            className={`rounded-full border px-3 py-1 text-sm ${
-              activeCategory === category.id
-                ? "border-transparent bg-black text-white dark:bg-white dark:text-black"
-                : "border-black/15 dark:border-white/20"
-            }`}
-          >
-            {category.name}
-          </button>
-        ))}
-      </nav>
+      <main className="flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
+        <dl className="grid grid-cols-3 gap-3 sm:gap-4">
+          {stats.map(({ label, value, Icon, tone }) => (
+            <div
+              key={label}
+              className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-3 shadow-sm sm:p-4"
+            >
+              <span
+                className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl sm:flex ${tone}`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <dt className="truncate text-xs text-muted">{label}</dt>
+                <dd className="text-xl font-bold tabular-nums sm:text-2xl">{value}</dd>
+              </div>
+            </div>
+          ))}
+        </dl>
 
-      {visibleProducts.length === 0 ? (
-        <p className="text-sm opacity-70">Belum ada produk.</p>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-black/10 dark:border-white/15">
-          <table className="w-full text-sm">
-            <thead className="text-left opacity-70">
-              <tr>
-                <th className="px-3 py-2 font-medium">Nama</th>
-                <th className="px-3 py-2 font-medium">Kategori</th>
-                <th className="px-3 py-2 text-right font-medium">Harga</th>
-                <th className="px-3 py-2 text-right font-medium">Stok</th>
-                <th className="px-3 py-2 font-medium">Status</th>
-                <th className="px-3 py-2">
-                  <span className="sr-only">Aksi</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleProducts.map((product) => (
-                <tr
-                  key={product.id}
-                  className={`border-t border-black/10 dark:border-white/15 ${product.active ? "" : "opacity-50"}`}
-                >
-                  <td className="px-3 py-2">
-                    <div className="flex items-center gap-3">
-                      {product.imageUrl ? (
-                        <Image
-                          src={product.imageUrl}
-                          alt=""
-                          width={40}
-                          height={40}
-                          unoptimized
-                          className="h-10 w-10 shrink-0 rounded object-cover"
-                        />
-                      ) : (
-                        <div className="h-10 w-10 shrink-0 rounded bg-black/5 dark:bg-white/10" aria-hidden="true" />
-                      )}
-                      <div>
-                        <p className="font-medium">{product.name}</p>
-                        {product.sku && <p className="font-mono text-xs opacity-70">{product.sku}</p>}
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">{categoryName(product.categoryId)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{rupiah.format(product.price)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">
-                    {product.trackStock ? product.stock : "∞"}
-                  </td>
-                  <td className="px-3 py-2">{product.active ? "Aktif" : "Nonaktif"}</td>
-                  <td className="px-3 py-2">
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openForm(product)}
-                        className="rounded-md border border-black/15 px-2 py-1 dark:border-white/20"
-                      >
-                        Ubah
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleActive(product)}
-                        disabled={togglingId === product.id}
-                        className="rounded-md border border-black/15 px-2 py-1 disabled:opacity-40 dark:border-white/20"
-                      >
-                        {product.active ? "Nonaktifkan" : "Aktifkan"}
-                      </button>
-                    </div>
-                  </td>
+        <nav
+          className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6"
+          aria-label="Kategori"
+        >
+          {[{ id: "all", name: "Semua" }, ...categories].map((category) => {
+            const active = activeCategory === category.id;
+            return (
+              <button
+                key={category.id}
+                type="button"
+                onClick={() => setActiveCategory(category.id)}
+                aria-pressed={active}
+                className={`shrink-0 whitespace-nowrap rounded-full border px-4 py-1.5 text-sm font-medium transition-colors ${
+                  active
+                    ? "border-transparent bg-primary text-primary-foreground shadow-sm"
+                    : "border-border bg-surface text-muted hover:border-primary/40 hover:text-foreground"
+                }`}
+              >
+                {category.name}
+              </button>
+            );
+          })}
+        </nav>
+
+        {visibleProducts.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-surface p-10 text-center">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-2">
+              <Package className="h-6 w-6 text-muted" aria-hidden="true" />
+            </span>
+            <p className="text-sm text-muted">Belum ada produk di kategori ini.</p>
+            <button
+              type="button"
+              onClick={() => openForm("new")}
+              className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Tambah produk
+            </button>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-2xl border border-border bg-surface shadow-sm">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead className="border-b border-border bg-surface-2 text-left text-xs uppercase tracking-wide text-muted">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Produk</th>
+                  <th className="px-4 py-3 font-semibold">Kategori</th>
+                  <th className="px-4 py-3 text-right font-semibold">Harga</th>
+                  <th className="px-4 py-3 text-right font-semibold">Stok</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3">
+                    <span className="sr-only">Aksi</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {visibleProducts.map((product) => {
+                  const stockTone = !product.trackStock
+                    ? "text-muted"
+                    : product.stock === 0
+                      ? "font-semibold text-danger"
+                      : product.stock <= LOW_STOCK
+                        ? "font-semibold text-warning"
+                        : "";
+                  return (
+                    <tr
+                      key={product.id}
+                      className={`transition-colors hover:bg-surface-2/60 ${product.active ? "" : "opacity-55"}`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-primary-soft to-surface-2 text-sm font-bold text-primary">
+                            {product.imageUrl ? (
+                              <Image
+                                src={product.imageUrl}
+                                alt=""
+                                width={44}
+                                height={44}
+                                unoptimized
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <span aria-hidden="true">{product.name.charAt(0).toUpperCase()}</span>
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{product.name}</p>
+                            {product.sku && (
+                              <p className="font-mono text-xs text-muted">{product.sku}</p>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-muted">{categoryName(product.categoryId)}</td>
+                      <td className="px-4 py-3 text-right font-medium tabular-nums">
+                        {rupiah.format(product.price)}
+                      </td>
+                      <td className={`px-4 py-3 text-right tabular-nums ${stockTone}`}>
+                        {product.trackStock ? product.stock : "∞"}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            product.active ? "bg-primary-soft text-primary" : "bg-surface-2 text-muted"
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${product.active ? "bg-primary" : "bg-muted"}`}
+                            aria-hidden="true"
+                          />
+                          {product.active ? "Aktif" : "Nonaktif"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openForm(product)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-primary/50 hover:bg-surface-2"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Ubah
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleActive(product)}
+                            disabled={togglingId === product.id}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-40 ${
+                              product.active
+                                ? "border-border text-muted hover:border-danger/40 hover:bg-danger-soft hover:text-danger"
+                                : "border-primary/40 text-primary hover:bg-primary-soft"
+                            }`}
+                          >
+                            {togglingId === product.id ? (
+                              <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            {product.active ? "Nonaktifkan" : "Aktifkan"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </main>
+
+      {categoryDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="category-dialog-title"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeCategoryDialog();
+          }}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        >
+          <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl border border-border bg-surface shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border px-6 py-4">
+              <h2 id="category-dialog-title" className="text-lg font-semibold">
+                Kategori
+              </h2>
+              <button
+                type="button"
+                onClick={closeCategoryDialog}
+                disabled={categorySaving !== null}
+                aria-label="Tutup"
+                autoFocus
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-40"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto px-6 py-5">
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveCategory("new");
+                }}
+                className="flex gap-2"
+              >
+                <label htmlFor="new-category" className="sr-only">
+                  Nama kategori baru
+                </label>
+                <input
+                  id="new-category"
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value)}
+                  maxLength={80}
+                  placeholder="Kategori baru, mis. Makanan"
+                  className={inputClass}
+                />
+                <button
+                  type="submit"
+                  disabled={categorySaving !== null || !newCategory.trim()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-40"
+                >
+                  {categorySaving === "new" ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  Tambah
+                </button>
+              </form>
+
+              {categoryError && (
+                <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                  {categoryError}
+                </p>
+              )}
+
+              {categories.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted">Belum ada kategori.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {categories.map((category) => {
+                    const value = categoryEdits[category.id] ?? category.name;
+                    const changed = value.trim() !== category.name && value.trim() !== "";
+                    const count = products.filter((p) => p.categoryId === category.id).length;
+                    return (
+                      <li key={category.id}>
+                        <form
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            if (changed) saveCategory(category);
+                          }}
+                          className="flex items-center gap-2 rounded-xl border border-border bg-background p-2"
+                        >
+                          <label htmlFor={`category-${category.id}`} className="sr-only">
+                            Nama kategori {category.name}
+                          </label>
+                          <input
+                            id={`category-${category.id}`}
+                            value={value}
+                            onChange={(e) =>
+                              setCategoryEdits((prev) => ({ ...prev, [category.id]: e.target.value }))
+                            }
+                            maxLength={80}
+                            className="min-w-0 flex-1 rounded-lg bg-transparent px-2 py-1.5 text-sm font-medium outline-none focus:bg-surface focus:ring-2 focus:ring-primary/20"
+                          />
+                          <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-muted tabular-nums">
+                            {count} produk
+                          </span>
+                          <button
+                            type="submit"
+                            disabled={!changed || categorySaving !== null}
+                            aria-label={`Simpan nama kategori ${category.name}`}
+                            title="Simpan"
+                            className="shrink-0 rounded-lg p-1.5 text-primary transition-colors hover:bg-primary-soft disabled:text-muted disabled:opacity-40"
+                          >
+                            {categorySaving === category.id ? (
+                              <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Check className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </form>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <p className="text-xs text-muted">
+                Ubah nama lalu tekan Enter atau ikon centang. Perubahan langsung tampil di layar kasir.
+              </p>
+            </div>
+          </div>
         </div>
       )}
 
@@ -460,198 +786,219 @@ export default function KelolaPage() {
           onKeyDown={(event) => {
             if (event.key === "Escape") closeForm();
           }}
-          className="fixed inset-0 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <form
             onSubmit={handleSubmit}
             noValidate
-            className="max-h-full w-full max-w-md space-y-4 overflow-y-auto rounded-xl bg-[var(--background)] p-6 shadow-lg"
+            className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-border bg-surface shadow-2xl"
           >
-            <h2 id="product-form-title" className="text-lg font-semibold">
-              {editing === "new" ? "Tambah produk" : `Ubah ${editing.name}`}
-            </h2>
-
-            {(() => {
-              const shownImage =
-                imagePreview ?? (removeImage || editing === "new" ? null : editing.imageUrl);
-              return (
-                <div className="space-y-2">
-                  <label htmlFor="image" className="block text-sm">
-                    Gambar
-                  </label>
-                  <div className="flex items-center gap-3">
-                    <div className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-black/15 dark:border-white/20">
-                      {shownImage ? (
-                        <Image
-                          src={shownImage}
-                          alt="Pratinjau gambar produk"
-                          width={80}
-                          height={80}
-                          unoptimized
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <span className="flex h-full items-center justify-center text-center text-xs opacity-50">
-                          Tanpa gambar
-                        </span>
-                      )}
-                    </div>
-                    <div className="min-w-0 space-y-1">
-                      <input
-                        key={fileInputKey}
-                        id="image"
-                        type="file"
-                        accept={ALLOWED_IMAGE_TYPES.join(",")}
-                        onChange={handleImageChange}
-                        className="block w-full text-sm"
-                      />
-                      <p className="text-xs opacity-70">JPEG, PNG, atau WebP. Maksimal 5 MB.</p>
-                      {shownImage && (
-                        <button type="button" onClick={handleRemoveImage} className="text-xs underline">
-                          Hapus gambar
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {imageError && <p className="text-sm text-red-600">{imageError}</p>}
-                </div>
-              );
-            })()}
-
-            <div className="space-y-1">
-              <label htmlFor="name" className="block text-sm">
-                Nama
-              </label>
-              <input
-                id="name"
-                value={draft.name}
-                onChange={(e) => updateDraft("name", e.target.value)}
-                maxLength={120}
-                autoFocus
-                aria-invalid={Boolean(fieldErrors.name)}
-                className={inputClass}
-              />
-              {fieldErrors.name && <p className="text-sm text-red-600">{fieldErrors.name}</p>}
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="category" className="block text-sm">
-                Kategori
-              </label>
-              <select
-                id="category"
-                value={draft.categoryId}
-                onChange={(e) => updateDraft("categoryId", e.target.value)}
-                className={inputClass}
-              >
-                <option value="">Tanpa kategori</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="price" className="block text-sm">
-                Harga (Rp)
-              </label>
-              <input
-                id="price"
-                inputMode="numeric"
-                value={draft.price}
-                onChange={(e) => updateDraft("price", e.target.value.replace(/\D/g, "").slice(0, 9))}
-                aria-invalid={Boolean(fieldErrors.price)}
-                className={`${inputClass} tabular-nums`}
-              />
-              {fieldErrors.price && <p className="text-sm text-red-600">{fieldErrors.price}</p>}
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="sku" className="block text-sm">
-                  SKU
-                </label>
-                <input
-                  id="sku"
-                  value={draft.sku}
-                  onChange={(e) => updateDraft("sku", e.target.value)}
-                  maxLength={64}
-                  aria-invalid={Boolean(fieldErrors.sku)}
-                  className={inputClass}
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="barcode" className="block text-sm">
-                  Barcode
-                </label>
-                <input
-                  id="barcode"
-                  value={draft.barcode}
-                  onChange={(e) => updateDraft("barcode", e.target.value)}
-                  maxLength={64}
-                  aria-invalid={Boolean(fieldErrors.barcode)}
-                  className={inputClass}
-                />
-              </div>
-            </div>
-            {(fieldErrors.sku || fieldErrors.barcode) && (
-              <p className="text-sm text-red-600">{fieldErrors.sku ?? fieldErrors.barcode}</p>
-            )}
-
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={draft.trackStock}
-                onChange={(e) => updateDraft("trackStock", e.target.checked)}
-              />
-              Lacak stok
-            </label>
-
-            {draft.trackStock && (
-              <div className="space-y-1">
-                <label htmlFor="stock" className="block text-sm">
-                  Stok
-                </label>
-                <input
-                  id="stock"
-                  inputMode="numeric"
-                  value={draft.stock}
-                  onChange={(e) => updateDraft("stock", e.target.value.replace(/\D/g, "").slice(0, 7))}
-                  aria-invalid={Boolean(fieldErrors.stock)}
-                  className={`${inputClass} tabular-nums`}
-                />
-                {fieldErrors.stock && <p className="text-sm text-red-600">{fieldErrors.stock}</p>}
-              </div>
-            )}
-
-            {formError && (
-              <p role="alert" className="text-sm text-red-600">
-                {formError}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-2">
+            <div className="flex items-center justify-between border-b border-border px-6 py-4">
+              <h2 id="product-form-title" className="truncate text-lg font-semibold">
+                {editing === "new" ? "Tambah produk" : `Ubah ${editing.name}`}
+              </h2>
               <button
                 type="button"
                 onClick={closeForm}
                 disabled={saving}
-                className="rounded-md border border-black/15 px-3 py-2 text-sm disabled:opacity-40 dark:border-white/20"
+                aria-label="Tutup"
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-40"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto px-6 py-5">
+              {(() => {
+                const shownImage =
+                  imagePreview ?? (removeImage || editing === "new" ? null : editing.imageUrl);
+                return (
+                  <div className="space-y-2">
+                    <label htmlFor="image" className={labelClass}>
+                      Gambar
+                    </label>
+                    <div className="flex items-center gap-4 rounded-2xl border border-dashed border-border bg-background p-3">
+                      <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface-2">
+                        {shownImage ? (
+                          <Image
+                            src={shownImage}
+                            alt="Pratinjau gambar produk"
+                            width={80}
+                            height={80}
+                            unoptimized
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <ImagePlus className="h-7 w-7 text-muted" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0 space-y-1.5">
+                        <input
+                          key={fileInputKey}
+                          id="image"
+                          type="file"
+                          accept={ALLOWED_IMAGE_TYPES.join(",")}
+                          onChange={handleImageChange}
+                          className="block w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-primary-soft file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-primary"
+                        />
+                        <p className="text-xs text-muted">JPEG, PNG, atau WebP. Maksimal 5 MB.</p>
+                        {shownImage && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveImage}
+                            className="text-xs font-medium text-danger hover:underline"
+                          >
+                            Hapus gambar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {imageError && <p className={fieldErrorClass}>{imageError}</p>}
+                  </div>
+                );
+              })()}
+
+              <div className="space-y-1.5">
+                <label htmlFor="name" className={labelClass}>
+                  Nama
+                </label>
+                <input
+                  id="name"
+                  value={draft.name}
+                  onChange={(e) => updateDraft("name", e.target.value)}
+                  maxLength={120}
+                  autoFocus
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  className={inputClass}
+                />
+                {fieldErrors.name && <p className={fieldErrorClass}>{fieldErrors.name}</p>}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="category" className={labelClass}>
+                    Kategori
+                  </label>
+                  <select
+                    id="category"
+                    value={draft.categoryId}
+                    onChange={(e) => updateDraft("categoryId", e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">Tanpa kategori</option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="price" className={labelClass}>
+                    Harga (Rp)
+                  </label>
+                  <input
+                    id="price"
+                    inputMode="numeric"
+                    value={draft.price}
+                    onChange={(e) => updateDraft("price", e.target.value.replace(/\D/g, "").slice(0, 9))}
+                    aria-invalid={Boolean(fieldErrors.price)}
+                    className={`${inputClass} tabular-nums`}
+                  />
+                  {fieldErrors.price && <p className={fieldErrorClass}>{fieldErrors.price}</p>}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="sku" className={labelClass}>
+                    SKU
+                  </label>
+                  <input
+                    id="sku"
+                    value={draft.sku}
+                    onChange={(e) => updateDraft("sku", e.target.value)}
+                    maxLength={64}
+                    aria-invalid={Boolean(fieldErrors.sku)}
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="barcode" className={labelClass}>
+                    Barcode
+                  </label>
+                  <input
+                    id="barcode"
+                    value={draft.barcode}
+                    onChange={(e) => updateDraft("barcode", e.target.value)}
+                    maxLength={64}
+                    aria-invalid={Boolean(fieldErrors.barcode)}
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+              </div>
+              {(fieldErrors.sku || fieldErrors.barcode) && (
+                <p className={fieldErrorClass}>{fieldErrors.sku ?? fieldErrors.barcode}</p>
+              )}
+
+              <div className="space-y-3 rounded-2xl bg-background p-4">
+                <label className="flex items-center justify-between gap-3 text-sm font-medium">
+                  Lacak stok
+                  <input
+                    type="checkbox"
+                    checked={draft.trackStock}
+                    onChange={(e) => updateDraft("trackStock", e.target.checked)}
+                    className="h-4 w-4 accent-primary"
+                  />
+                </label>
+
+                {draft.trackStock && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="stock" className={labelClass}>
+                      Stok
+                    </label>
+                    <input
+                      id="stock"
+                      inputMode="numeric"
+                      value={draft.stock}
+                      onChange={(e) => updateDraft("stock", e.target.value.replace(/\D/g, "").slice(0, 7))}
+                      aria-invalid={Boolean(fieldErrors.stock)}
+                      className={`${inputClass} tabular-nums`}
+                    />
+                    {fieldErrors.stock && <p className={fieldErrorClass}>{fieldErrors.stock}</p>}
+                  </div>
+                )}
+              </div>
+
+              {formError && (
+                <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                  {formError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-border bg-surface-2/50 px-6 py-4">
+              <button
+                type="button"
+                onClick={closeForm}
+                disabled={saving}
+                className="rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium transition-colors hover:bg-surface-2 disabled:opacity-40"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-md bg-black px-3 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-white dark:text-black"
+                className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm shadow-primary/25 transition hover:bg-primary-hover disabled:opacity-60"
               >
+                {saving && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
                 {saving ? "Menyimpan..." : "Simpan"}
               </button>
             </div>
           </form>
         </div>
       )}
-    </main>
+    </div>
   );
 }
