@@ -87,6 +87,7 @@ const rupiah = new Intl.NumberFormat("id-ID", {
 const formatRupiah = (value: number) => rupiah.format(value);
 
 const QUICK_CASH = [20_000, 50_000, 100_000];
+const TOO_MANY_REQUESTS = "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.";
 const LOW_STOCK = 5;
 
 export default function KasirPage() {
@@ -220,7 +221,9 @@ export default function KasirPage() {
       setCashInput("");
     } catch (err) {
       if (!handleAuthError(err)) {
-        if (err instanceof ApiError && err.status === 409 && err.message === "Open a shift first") {
+        if (err instanceof ApiError && err.status === 429) {
+          setError(TOO_MANY_REQUESTS);
+        } else if (err instanceof ApiError && err.status === 409 && err.message === "Open a shift first") {
           setError("Shift belum dibuka. Buka shift dulu sebelum menerima pembayaran.");
         } else if (err instanceof ApiError && err.status === 409) {
           setError("Stok tidak mencukupi. Daftar produk sudah diperbarui, cek keranjang.");
@@ -249,6 +252,7 @@ export default function KasirPage() {
     } catch (err) {
       if (handleAuthError(err)) return;
       if (err instanceof ApiError && err.status === 409) loadShift();
+      else if (err instanceof ApiError && err.status === 429) setShiftError(TOO_MANY_REQUESTS);
       else setShiftError("Gagal membuka shift. Coba lagi.");
     } finally {
       setShiftPending(false);
@@ -286,6 +290,8 @@ export default function KasirPage() {
       if (err instanceof ApiError && err.status === 409) {
         setShiftError("Shift ini sudah ditutup.");
         loadShift();
+      } else if (err instanceof ApiError && err.status === 429) {
+        setShiftError(TOO_MANY_REQUESTS);
       } else {
         setShiftError("Gagal menutup shift. Coba lagi.");
       }
@@ -856,14 +862,25 @@ export default function KasirPage() {
             )}
 
             {closedResult ? (
-              <button
-                type="button"
-                onClick={dismissCloseDialog}
-                autoFocus
-                className="w-full rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover"
-              >
-                Selesai
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={dismissCloseDialog}
+                  autoFocus
+                  className="w-full rounded-xl bg-primary px-4 py-3 font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover"
+                >
+                  Selesai
+                </button>
+                {closedResult.shift && (
+                  <Link
+                    href={`/riwayat?shift=${closedResult.shift.id}`}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium transition-colors hover:bg-surface-2"
+                  >
+                    <ReceiptText className="h-4 w-4" aria-hidden="true" />
+                    Lihat transaksi shift ini
+                  </Link>
+                )}
+              </div>
             ) : (
               <button
                 type="button"

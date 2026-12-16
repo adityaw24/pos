@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, use, useCallback, useEffect, useRef, useState } from "react";
 import { browser } from "react-dom";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -138,6 +138,18 @@ function RiwayatContent() {
   const [detailError, setDetailError] = useState<string | null>(null);
   const latestDetailId = useRef<string | null>(null);
 
+  // /riwayat?shift=<id> lists one shift (linked from the close-shift dialog); otherwise one day.
+  const shiftId = useSearchParams().get("shift");
+  const filter = shiftId ? `shiftId=${encodeURIComponent(shiftId)}` : `date=${date}`;
+  const [prevFilter, setPrevFilter] = useState(filter);
+  if (filter !== prevFilter) {
+    setPrevFilter(filter);
+    setOrders([]);
+    setNextCursor(null);
+    setLoadError(null);
+    setLoading(true);
+  }
+
   const handleAuthError = useCallback(
     (err: unknown) => {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -151,7 +163,7 @@ function RiwayatContent() {
 
   useEffect(() => {
     let ignore = false;
-    api<OrderPage>(`/api/orders?date=${date}&limit=${PAGE_SIZE}`)
+    api<OrderPage>(`/api/orders?${filter}&limit=${PAGE_SIZE}`)
       .then((page) => {
         if (ignore) return;
         setOrders(page.orders);
@@ -166,7 +178,7 @@ function RiwayatContent() {
     return () => {
       ignore = true;
     };
-  }, [date, reloadKey, handleAuthError]);
+  }, [filter, reloadKey, handleAuthError]);
 
   function changeDate(value: string) {
     if (!value || value === date) return;
@@ -188,7 +200,7 @@ function RiwayatContent() {
     setLoadingMore(true);
     try {
       const page = await api<OrderPage>(
-        `/api/orders?date=${date}&limit=${PAGE_SIZE}&before=${encodeURIComponent(nextCursor)}`,
+        `/api/orders?${filter}&limit=${PAGE_SIZE}&before=${encodeURIComponent(nextCursor)}`,
       );
       setOrders((prev) => [...prev, ...page.orders]);
       setNextCursor(page.nextCursor);
@@ -243,7 +255,9 @@ function RiwayatContent() {
           <div className="min-w-0">
             <h1 className="truncate text-base font-semibold leading-tight">Riwayat Transaksi</h1>
             <p className="truncate text-xs text-muted">
-              {longDateFormat.format(new Date(`${date}T12:00:00+07:00`))}
+              {shiftId
+                ? "Transaksi dalam satu shift"
+                : longDateFormat.format(new Date(`${date}T12:00:00+07:00`))}
             </p>
           </div>
         </div>
@@ -251,6 +265,21 @@ function RiwayatContent() {
       </header>
 
       <main className="flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
+        {shiftId ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-2 rounded-xl border border-primary/30 bg-primary-soft px-3 py-2 text-sm font-medium text-primary">
+              <ReceiptText className="h-4 w-4" aria-hidden="true" />
+              Filter: satu shift
+            </span>
+            <Link
+              href="/riwayat"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+              Lihat per tanggal
+            </Link>
+          </div>
+        ) : (
         <div className="flex flex-wrap items-center gap-3">
           <label htmlFor="date" className="sr-only">
             Tanggal
@@ -276,6 +305,7 @@ function RiwayatContent() {
             </button>
           )}
         </div>
+        )}
 
         <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
           {stats.map(({ label, value, Icon, tone }) => (
@@ -321,7 +351,9 @@ function RiwayatContent() {
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-2">
               <ReceiptText className="h-6 w-6 text-muted" aria-hidden="true" />
             </span>
-            <p className="text-sm text-muted">Belum ada transaksi di tanggal ini.</p>
+            <p className="text-sm text-muted">
+              {shiftId ? "Belum ada transaksi di shift ini." : "Belum ada transaksi di tanggal ini."}
+            </p>
           </div>
         ) : (
           <div className="space-y-3">
