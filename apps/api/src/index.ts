@@ -7,6 +7,7 @@ import { auth, requireAuth, type AppEnv, type Role } from "./auth";
 import { catalog, setCatalogPublisher } from "./routes/catalog";
 import { createOrderRoutes } from "./routes/orders";
 import { shiftRoutes } from "./routes/shifts";
+import { tableRoutes } from "./routes/tables";
 import { rateLimit } from "./rate-limit";
 
 const appOrigin = process.env.APP_ORIGIN;
@@ -94,6 +95,7 @@ setCatalogPublisher(publishToOutlet);
 app.route("/api", catalog);
 app.route("/api", createOrderRoutes(publishToOutlet));
 app.route("/api", shiftRoutes);
+app.route("/api", tableRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 
