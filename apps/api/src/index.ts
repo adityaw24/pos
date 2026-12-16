@@ -33,6 +33,23 @@ app.use(
   }),
 );
 
+// The demo account's password is public: it may only sign in and out, never change credentials or other sessions.
+const demoEmail = process.env.DEMO_EMAIL?.trim().toLowerCase();
+const DEMO_ALLOWED_AUTH_PATHS = new Set([
+  "/api/auth/sign-in/email",
+  "/api/auth/sign-out",
+  "/api/auth/get-session",
+]);
+
+app.use("/api/auth/*", async (c, next) => {
+  if (!demoEmail || DEMO_ALLOWED_AUTH_PATHS.has(c.req.path)) return next();
+  const session = await auth.api.getSession({ headers: c.req.raw.headers });
+  if (session?.user.email.toLowerCase() === demoEmail) {
+    return c.json({ error: "Demo account cannot use this action" }, 403);
+  }
+  return next();
+});
+
 app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw));
 
 // Liveness only, no DB: used by Railway healthcheck and uptime monitors so they don't keep Neon awake.
