@@ -2,6 +2,7 @@ import {
   and,
   db,
   desc,
+  diningTables,
   eq,
   gte,
   lt,
@@ -16,6 +17,7 @@ import {
 import { Hono } from "hono";
 import { z } from "zod";
 import { requireAuth, type AppEnv } from "../auth";
+import { clientIp, rateLimit } from "../rate-limit";
 
 type Publish = (outletId: string, event: { type: string; [key: string]: unknown }) => void;
 
@@ -51,6 +53,26 @@ const listQuery = z.object({
 const idParam = z.uuid();
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Unpaid table orders hold no stock; they lapse if nobody pays at the cashier in time.
+const TABLE_ORDER_TTL_MS = 30 * 60 * 1000;
+// Caps spam from a leaked QR: a table can't pile up more unpaid orders than this.
+const MAX_PENDING_PER_TABLE = 5;
+
+const tableOrderInput = z.object({
+  token: z.string().regex(/^[A-Za-z0-9_-]{24}$/),
+  items: z
+    .array(
+      z.object({
+        productId: z.uuid(),
+        qty: z.number().int().min(1).max(50),
+      }),
+    )
+    .min(1)
+    .max(30),
+  customerName: z.string().trim().min(1).max(40),
+  note: z.string().trim().max(200).optional(),
+});
 
 class CheckoutError extends Error {
   readonly status: 400 | 404 | 409;
@@ -349,6 +371,198 @@ export function createOrderRoutes(publish: Publish) {
 
     return c.json({ order, items, payments: orderPayments });
   });
+
+  // Public, no login: a customer orders from the table QR and pays cash at the cashier.
+  // Prices come from the DB, never the client. Stock is only checked here; it is taken when the order is paid.
+  routes.post("/public/orders", rateLimit({ windowMs: 60_000, max: 20, key: clientIp }), async (c) => {
+    const parsed = tableOrderInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid input", fields: z.flattenError(parsed.error).fieldErrors }, 400);
+    }
+    const { token, customerName, note } = parsed.data;
+
+    const quantities = new Map<string, number>();
+    for (const item of parsed.data.items) {
+      quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.qty);
+    }
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [table] = await tx
+          .select({
+            id: diningTables.id,
+            name: diningTables.name,
+            outletId: diningTables.outletId,
+            invoicePrefix: outlets.invoicePrefix,
+            taxRateBps: outlets.taxRateBps,
+            serviceChargeBps: outlets.serviceChargeBps,
+          })
+          .from(diningTables)
+          .innerJoin(outlets, eq(outlets.id, diningTables.outletId))
+          .where(and(eq(diningTables.qrToken, token), eq(diningTables.active, true)));
+        if (!table) throw new CheckoutError(404, "Table not found");
+
+        const now = new Date();
+        const pending = await tx
+          .select({ id: orders.id })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.tableId, table.id),
+              eq(orders.status, "pending_payment"),
+              gte(orders.expiresAt, now),
+            ),
+          )
+          .limit(MAX_PENDING_PER_TABLE);
+        if (pending.length >= MAX_PENDING_PER_TABLE) {
+          throw new CheckoutError(409, "Too many unpaid orders for this table");
+        }
+
+        const lines: Line[] = [];
+        for (const [productId, qty] of quantities) {
+          const [product] = await tx
+            .select({
+              id: products.id,
+              name: products.name,
+              price: products.price,
+              trackStock: products.trackStock,
+              stock: products.stock,
+            })
+            .from(products)
+            .where(
+              and(
+                eq(products.id, productId),
+                eq(products.outletId, table.outletId),
+                eq(products.active, true),
+              ),
+            );
+          if (!product) throw new CheckoutError(400, "Product not available");
+          if (product.trackStock && product.stock < qty) {
+            throw new CheckoutError(409, `Insufficient stock for ${product.name}`);
+          }
+          lines.push({ product, qty, lineTotal: product.price * qty });
+        }
+
+        const subtotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
+        const serviceCharge = Math.round((subtotal * table.serviceChargeBps) / 10_000);
+        const tax = Math.round(((subtotal + serviceCharge) * table.taxRateBps) / 10_000);
+        const total = subtotal + serviceCharge + tax;
+        if (total > MAX_TOTAL) throw new CheckoutError(400, "Order total too large");
+
+        const [order] = await tx
+          .insert(orders)
+          .values({
+            outletId: table.outletId,
+            invoiceNo: invoiceNumber(table.invoicePrefix),
+            source: "table_qr",
+            tableId: table.id,
+            customerName,
+            status: "pending_payment",
+            paymentStatus: "unpaid",
+            subtotal,
+            serviceCharge,
+            tax,
+            total,
+            note,
+            expiresAt: new Date(now.getTime() + TABLE_ORDER_TTL_MS),
+          })
+          .returning({
+            id: orders.id,
+            invoiceNo: orders.invoiceNo,
+            status: orders.status,
+            expiresAt: orders.expiresAt,
+          });
+
+        await tx.insert(orderItems).values(
+          lines.map((line) => ({
+            orderId: order.id,
+            productId: line.product.id,
+            productName: line.product.name,
+            unitPrice: line.product.price,
+            qty: line.qty,
+            lineTotal: line.lineTotal,
+          })),
+        );
+
+        return {
+          outletId: table.outletId,
+          tableName: table.name,
+          order: { ...order, subtotal, serviceCharge, tax, total },
+          items: lines.map((line) => ({
+            name: line.product.name,
+            unitPrice: line.product.price,
+            qty: line.qty,
+            lineTotal: line.lineTotal,
+          })),
+        };
+      });
+
+      publish(result.outletId, {
+        type: "order.created",
+        orderId: result.order.id,
+        invoiceNo: result.order.invoiceNo,
+        source: "table_qr",
+        tableName: result.tableName,
+        total: result.order.total,
+      });
+
+      return c.json(
+        { order: result.order, table: { name: result.tableName }, items: result.items },
+        201,
+      );
+    } catch (err) {
+      if (err instanceof CheckoutError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
+
+  // Public order status. The random order uuid is the only key; POS orders are never exposed here.
+  routes.get(
+    "/public/orders/:id",
+    rateLimit({ windowMs: 60_000, max: 120, key: clientIp }),
+    async (c) => {
+      const id = idParam.safeParse(c.req.param("id"));
+      if (!id.success) return c.json({ error: "Not found" }, 404);
+
+      const [order] = await db
+        .select({
+          id: orders.id,
+          invoiceNo: orders.invoiceNo,
+          status: orders.status,
+          paymentStatus: orders.paymentStatus,
+          customerName: orders.customerName,
+          subtotal: orders.subtotal,
+          serviceCharge: orders.serviceCharge,
+          tax: orders.tax,
+          total: orders.total,
+          note: orders.note,
+          expiresAt: orders.expiresAt,
+          paidAt: orders.paidAt,
+          createdAt: orders.createdAt,
+          tableName: diningTables.name,
+        })
+        .from(orders)
+        .leftJoin(diningTables, eq(diningTables.id, orders.tableId))
+        .where(and(eq(orders.id, id.data), eq(orders.source, "table_qr")));
+      if (!order) return c.json({ error: "Not found" }, 404);
+
+      const items = await db
+        .select({
+          name: orderItems.productName,
+          unitPrice: orderItems.unitPrice,
+          qty: orderItems.qty,
+          lineTotal: orderItems.lineTotal,
+        })
+        .from(orderItems)
+        .where(eq(orderItems.orderId, order.id));
+
+      const lapsed =
+        order.status === "pending_payment" &&
+        order.expiresAt !== null &&
+        order.expiresAt.getTime() <= Date.now();
+      return c.json({ order: { ...order, status: lapsed ? "expired" : order.status }, items });
+    },
+  );
 
   return routes;
 }
