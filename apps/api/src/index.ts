@@ -1,47 +1,21 @@
 import { pool } from "@pos/db";
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
-import { auth, type AuthSession } from "./auth";
+import { auth, requireAuth, type AppEnv, type Role } from "./auth";
+import { catalog } from "./routes/catalog";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
   throw new Error("APP_ORIGIN is not set");
 }
 
-type Role = "owner" | "admin" | "cashier" | "kitchen";
-
-type AppEnv = {
-  Variables: {
-    user: AuthSession["user"];
-    session: AuthSession["session"];
-  };
-};
-
 type SocketData = {
   userId: string;
   outletId: string;
   role: Role;
 };
-
-function requireAuth(...roles: Role[]): MiddlewareHandler<AppEnv> {
-  return async (c, next) => {
-    const result = await auth.api.getSession({ headers: c.req.raw.headers });
-    if (!result) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
-    if (!result.user.active) {
-      return c.json({ error: "Account disabled" }, 403);
-    }
-    if (roles.length > 0 && !roles.includes(result.user.role as Role)) {
-      return c.json({ error: "Forbidden" }, 403);
-    }
-    c.set("user", result.user);
-    c.set("session", result.session);
-    await next();
-  };
-}
 
 const app = new Hono<AppEnv>();
 
@@ -82,6 +56,8 @@ app.get("/api/me", requireAuth(), (c) => {
     outletId: user.outletId,
   });
 });
+
+app.route("/api", catalog);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 

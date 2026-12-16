@@ -2,6 +2,7 @@ import { db } from "@pos/db";
 import * as schema from "@pos/db/schema";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import type { MiddlewareHandler } from "hono";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
@@ -64,3 +65,30 @@ export const auth = betterAuth({
 });
 
 export type AuthSession = typeof auth.$Infer.Session;
+
+export type Role = "owner" | "admin" | "cashier" | "kitchen";
+
+export type AppEnv = {
+  Variables: {
+    user: AuthSession["user"];
+    session: AuthSession["session"];
+  };
+};
+
+export function requireAuth(...roles: Role[]): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const result = await auth.api.getSession({ headers: c.req.raw.headers });
+    if (!result) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    if (!result.user.active) {
+      return c.json({ error: "Account disabled" }, 403);
+    }
+    if (roles.length > 0 && !roles.includes(result.user.role as Role)) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    c.set("user", result.user);
+    c.set("session", result.session);
+    await next();
+  };
+}

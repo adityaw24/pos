@@ -12,3 +12,4 @@ export const db = drizzle({ client: pool, schema });
 export type DB = typeof db;
 
 export * from "./schema";
+export { and, asc, eq } from "drizzle-orm";
