@@ -55,7 +55,7 @@ const longDate = new Intl.DateTimeFormat("id-ID", {
   month: "long",
   year: "numeric",
 });
-const dateTime = new Intl.DateTimeFormat("id-ID", { timeZone: TIME_ZONE, dateStyle: "medium", timeStyle: "short" });
+const dateTime = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" });
 
 // Noon WIB keeps a calendar day on the same date in any formatter.
 const atNoon = (date: string) => new Date(`${date}T12:00:00+07:00`);
@@ -386,7 +386,7 @@ function LaporanContent() {
                   labels={data.byHour.map((hour) => (hour.hour % 3 === 0 ? String(hour.hour).padStart(2, "0") : null))}
                   titles={data.byHour.map(
                     (hour) =>
-                      `${String(hour.hour).padStart(2, "0")}.00: ${hour.orders} order, ${rupiah.format(hour.revenue)}`,
+                      `${String(hour.hour).padStart(2, "0")}.00 WIB: ${hour.orders} order, ${rupiah.format(hour.revenue)}`,
                   )}
                 />
               ) : (
