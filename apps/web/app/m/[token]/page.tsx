@@ -3,7 +3,6 @@
 import {
   Banknote,
   CircleCheck,
-  Clock,
   LoaderCircle,
   Minus,
   Plus,
@@ -48,7 +47,6 @@ type PlacedOrder = {
   order: {
     id: string;
     invoiceNo: string;
-    expiresAt: string;
     subtotal: number;
     serviceCharge: number;
     tax: number;
@@ -66,12 +64,6 @@ const rupiah = new Intl.NumberFormat("id-ID", {
   style: "currency",
   currency: "IDR",
   maximumFractionDigits: 0,
-});
-
-const timeWib = new Intl.DateTimeFormat("id-ID", {
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "Asia/Jakarta",
 });
 
 const percent = (bps: number) => `${(bps / 100).toLocaleString("id-ID")}%`;
@@ -436,7 +428,7 @@ function TableMenu() {
 
         <p className="pb-4 text-center text-xs text-muted">
           {charges.length > 0 ? `Harga belum termasuk ${charges.join(" dan ")}. ` : ""}
-          Setelah memesan, bayar tunai di kasir.
+          Pesanan langsung diproses dapur. Bayar tunai di kasir kapan saja.
         </p>
       </main>
 
@@ -587,7 +579,7 @@ function TableMenu() {
 
               <p className="flex items-start gap-2 rounded-xl bg-primary-soft px-3 py-2.5 text-sm text-primary">
                 <Banknote className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                Bayar tunai di kasir setelah memesan. Pesanan diproses setelah dibayar.
+                Pesanan langsung diproses dapur. Bayar tunai di kasir kapan saja, sebelum atau sesudah makan.
               </p>
 
               {orderError && (
@@ -633,7 +625,7 @@ function TableMenu() {
               </div>
 
               <div className="rounded-2xl bg-background p-4">
-                <p className="text-xs text-muted">Tunjukkan nomor ini ke kasir</p>
+                <p className="text-xs text-muted">Tunjukkan nomor ini saat bayar di kasir</p>
                 <p className="mt-1 break-all font-mono text-lg font-bold tracking-wide">
                   {placed.order.invoiceNo}
                 </p>
@@ -642,9 +634,9 @@ function TableMenu() {
                 </p>
               </div>
 
-              <p className="inline-flex items-center gap-1.5 rounded-full bg-warning-soft px-3 py-1 text-xs font-semibold text-warning">
-                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                Bayar di kasir sebelum {timeWib.format(new Date(placed.order.expiresAt))}
+              <p className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
+                <Utensils className="h-3.5 w-3.5" aria-hidden="true" />
+                Pesanan diteruskan ke dapur · Belum dibayar
               </p>
 
               <ul className="space-y-1 text-left text-sm">

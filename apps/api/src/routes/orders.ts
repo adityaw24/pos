@@ -54,10 +54,10 @@ const idParam = z.uuid();
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-// Unpaid table orders hold no stock; they lapse if nobody pays at the cashier in time.
-const TABLE_ORDER_TTL_MS = 30 * 60 * 1000;
-// Caps spam from a leaked QR: a table can't pile up more unpaid orders than this.
-const MAX_PENDING_PER_TABLE = 5;
+// Caps spam from a leaked QR: a table can't pile up more unpaid, uncancelled orders than this
+// within the window. Table orders go to the kitchen right away and are paid separately, any time.
+const MAX_UNPAID_PER_TABLE = 10;
+const UNPAID_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 const tableOrderInput = z.object({
   token: z.string().regex(/^[A-Za-z0-9_-]{24}$/),
@@ -372,8 +372,9 @@ export function createOrderRoutes(publish: Publish) {
     return c.json({ order, items, payments: orderPayments });
   });
 
-  // Public, no login: a customer orders from the table QR and pays cash at the cashier.
-  // Prices come from the DB, never the client. Stock is only checked here; it is taken when the order is paid.
+  // Public, no login: a customer orders from the table QR. The order goes to the kitchen immediately
+  // ("preparing") and is paid at the cashier independently ("unpaid" until then), so stock is taken now.
+  // Prices come from the DB, never the client.
   routes.post("/public/orders", rateLimit({ windowMs: 60_000, max: 20, key: clientIp }), async (c) => {
     const parsed = tableOrderInput.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -402,24 +403,24 @@ export function createOrderRoutes(publish: Publish) {
           .where(and(eq(diningTables.qrToken, token), eq(diningTables.active, true)));
         if (!table) throw new CheckoutError(404, "Table not found");
 
-        const now = new Date();
-        const pending = await tx
-          .select({ id: orders.id })
+        const unpaid = await tx
+          .select({ status: orders.status })
           .from(orders)
           .where(
             and(
               eq(orders.tableId, table.id),
-              eq(orders.status, "pending_payment"),
-              gte(orders.expiresAt, now),
+              eq(orders.paymentStatus, "unpaid"),
+              gte(orders.createdAt, new Date(Date.now() - UNPAID_WINDOW_MS)),
             ),
-          )
-          .limit(MAX_PENDING_PER_TABLE);
-        if (pending.length >= MAX_PENDING_PER_TABLE) {
+          );
+        if (unpaid.filter((o) => o.status !== "cancelled").length >= MAX_UNPAID_PER_TABLE) {
           throw new CheckoutError(409, "Too many unpaid orders for this table");
         }
 
+        // Lock rows in a stable order so concurrent orders and checkouts can't deadlock each other.
         const lines: Line[] = [];
-        for (const [productId, qty] of quantities) {
+        for (const productId of [...quantities.keys()].sort()) {
+          const qty = quantities.get(productId) ?? 0;
           const [product] = await tx
             .select({
               id: products.id,
@@ -435,7 +436,8 @@ export function createOrderRoutes(publish: Publish) {
                 eq(products.outletId, table.outletId),
                 eq(products.active, true),
               ),
-            );
+            )
+            .for("update");
           if (!product) throw new CheckoutError(400, "Product not available");
           if (product.trackStock && product.stock < qty) {
             throw new CheckoutError(409, `Insufficient stock for ${product.name}`);
@@ -449,6 +451,15 @@ export function createOrderRoutes(publish: Publish) {
         const total = subtotal + serviceCharge + tax;
         if (total > MAX_TOTAL) throw new CheckoutError(400, "Order total too large");
 
+        for (const line of lines) {
+          if (line.product.trackStock) {
+            await tx
+              .update(products)
+              .set({ stock: line.product.stock - line.qty })
+              .where(eq(products.id, line.product.id));
+          }
+        }
+
         const [order] = await tx
           .insert(orders)
           .values({
@@ -457,20 +468,19 @@ export function createOrderRoutes(publish: Publish) {
             source: "table_qr",
             tableId: table.id,
             customerName,
-            status: "pending_payment",
+            status: "preparing",
             paymentStatus: "unpaid",
             subtotal,
             serviceCharge,
             tax,
             total,
             note,
-            expiresAt: new Date(now.getTime() + TABLE_ORDER_TTL_MS),
           })
           .returning({
             id: orders.id,
             invoiceNo: orders.invoiceNo,
             status: orders.status,
-            expiresAt: orders.expiresAt,
+            paymentStatus: orders.paymentStatus,
           });
 
         await tx.insert(orderItems).values(
@@ -536,7 +546,6 @@ export function createOrderRoutes(publish: Publish) {
           tax: orders.tax,
           total: orders.total,
           note: orders.note,
-          expiresAt: orders.expiresAt,
           paidAt: orders.paidAt,
           createdAt: orders.createdAt,
           tableName: diningTables.name,
@@ -556,11 +565,7 @@ export function createOrderRoutes(publish: Publish) {
         .from(orderItems)
         .where(eq(orderItems.orderId, order.id));
 
-      const lapsed =
-        order.status === "pending_payment" &&
-        order.expiresAt !== null &&
-        order.expiresAt.getTime() <= Date.now();
-      return c.json({ order: { ...order, status: lapsed ? "expired" : order.status }, items });
+      return c.json({ order, items });
     },
   );
 
