@@ -3,6 +3,7 @@
 import {
   Armchair,
   Banknote,
+  ChefHat,
   CircleCheck,
   Clock,
   LoaderCircle,
@@ -538,6 +539,14 @@ export default function KasirPage() {
               )}
             </button>
           )}
+          <Link
+            href="/dapur"
+            aria-label="Layar dapur"
+            className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+          >
+            <ChefHat className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden md:inline">Dapur</span>
+          </Link>
           <ThemeToggle />
           <Link
             href="/riwayat"
