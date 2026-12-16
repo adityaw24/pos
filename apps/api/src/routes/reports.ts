@@ -49,7 +49,17 @@ reportRoutes.get("/reports/sales", requireAuth("owner", "admin"), async (c) => {
     lt(orders.paidAt, end),
   );
 
-  const [paidOrders, items, settled] = await Promise.all([
+  const paymentColumns = {
+    id: payments.id,
+    orderId: payments.orderId,
+    method: payments.method,
+    amount: payments.amount,
+    paidAt: payments.paidAt,
+    createdAt: payments.createdAt,
+    invoiceNo: orders.invoiceNo,
+  };
+
+  const [paidOrders, items, paidOrderPayments, cancelledOrderPayments] = await Promise.all([
     db
       .select({
         id: orders.id,
@@ -67,24 +77,24 @@ reportRoutes.get("/reports/sales", requireAuth("owner", "admin"), async (c) => {
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .where(paidInRange),
+    // Payments of the paid orders above, so the method breakdown always adds up to the same orders as revenue.
     db
-      .select({
-        id: payments.id,
-        orderId: payments.orderId,
-        method: payments.method,
-        amount: payments.amount,
-        paidAt: payments.paidAt,
-        invoiceNo: orders.invoiceNo,
-        orderStatus: orders.status,
-      })
+      .select(paymentColumns)
+      .from(payments)
+      .innerJoin(orders, eq(payments.orderId, orders.id))
+      .where(and(paidInRange, eq(payments.status, "settled"))),
+    // Money received for orders that were cancelled; dated by when the payment was created.
+    db
+      .select(paymentColumns)
       .from(payments)
       .innerJoin(orders, eq(payments.orderId, orders.id))
       .where(
         and(
           eq(orders.outletId, user.outletId),
+          eq(orders.status, "cancelled"),
           eq(payments.status, "settled"),
-          gte(payments.paidAt, start),
-          lt(payments.paidAt, end),
+          gte(payments.createdAt, start),
+          lt(payments.createdAt, end),
         ),
       ),
   ]);
@@ -131,34 +141,29 @@ reportRoutes.get("/reports/sales", requireAuth("owner", "admin"), async (c) => {
   const topProducts = [...productTotals.values()].sort((a, b) => b.revenue - a.revenue).slice(0, TOP_PRODUCTS);
 
   // The first settled payment pays the order; anything after it, or on a cancelled order, is money to give back.
-  // Only payments inside the range are compared, so a duplicate straddling the range edge isn't detected.
-  const byMethod = new Map<string, { method: string; payments: number; amount: number }>();
-  const refunds: {
+  type Refund = {
     paymentId: string;
     invoiceNo: string;
     method: string;
     amount: number;
-    paidAt: Date | null;
+    paidAt: Date;
     reason: "cancelled_order" | "duplicate_payment";
-  }[] = [];
+  };
+  const toRefund = (payment: (typeof paidOrderPayments)[number], reason: Refund["reason"]): Refund => ({
+    paymentId: payment.id,
+    invoiceNo: payment.invoiceNo,
+    method: payment.method,
+    amount: payment.amount,
+    paidAt: payment.paidAt ?? payment.createdAt,
+    reason,
+  });
+  const byMethod = new Map<string, { method: string; payments: number; amount: number }>();
+  const refunds = cancelledOrderPayments.map((payment) => toRefund(payment, "cancelled_order"));
   const counted = new Set<string>();
-  const ordered = [...settled].sort((a, b) => (a.paidAt?.getTime() ?? 0) - (b.paidAt?.getTime() ?? 0));
+  const ordered = [...paidOrderPayments].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   for (const payment of ordered) {
-    const reason =
-      payment.orderStatus === "cancelled"
-        ? "cancelled_order"
-        : counted.has(payment.orderId)
-          ? "duplicate_payment"
-          : null;
-    if (reason) {
-      refunds.push({
-        paymentId: payment.id,
-        invoiceNo: payment.invoiceNo,
-        method: payment.method,
-        amount: payment.amount,
-        paidAt: payment.paidAt,
-        reason,
-      });
+    if (counted.has(payment.orderId)) {
+      refunds.push(toRefund(payment, "duplicate_payment"));
       continue;
     }
     counted.add(payment.orderId);
@@ -168,6 +173,15 @@ reportRoutes.get("/reports/sales", requireAuth("owner", "admin"), async (c) => {
     byMethod.set(payment.method, entry);
   }
 
+  // Paid orders with no settled payment row: the method breakdown can't explain this part of revenue.
+  const missingPayments = { orders: 0, amount: 0 };
+  for (const order of paidOrders) {
+    if (order.total > 0 && !counted.has(order.id)) {
+      missingPayments.orders += 1;
+      missingPayments.amount += order.total;
+    }
+  }
+
   return c.json({
     range: { from, to },
     summary,
@@ -175,6 +189,7 @@ reportRoutes.get("/reports/sales", requireAuth("owner", "admin"), async (c) => {
     byDay: [...byDay.values()],
     byHour,
     byMethod: [...byMethod.values()].sort((a, b) => b.amount - a.amount),
+    missingPayments,
     topProducts,
     refunds,
   });

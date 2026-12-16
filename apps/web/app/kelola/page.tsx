@@ -2,6 +2,7 @@
 
 import {
   ArrowLeft,
+  ChartColumn,
   Check,
   CircleCheck,
   ImagePlus,
@@ -463,6 +464,14 @@ export default function KelolaPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <ThemeToggle />
+          <Link
+            href="/laporan"
+            aria-label="Laporan penjualan"
+            className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+          >
+            <ChartColumn className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Laporan</span>
+          </Link>
           <Link
             href="/meja"
             aria-label="Kelola meja"
