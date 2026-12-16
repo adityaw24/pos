@@ -63,13 +63,11 @@ const rupiah = new Intl.NumberFormat("id-ID", {
 const formatRupiah = (value: number) => rupiah.format(value);
 
 const timeFormat = new Intl.DateTimeFormat("id-ID", {
-  timeZone: TIME_ZONE,
   hour: "2-digit",
   minute: "2-digit",
 });
 
 const dateTimeFormat = new Intl.DateTimeFormat("id-ID", {
-  timeZone: TIME_ZONE,
   dateStyle: "medium",
   timeStyle: "short",
 });

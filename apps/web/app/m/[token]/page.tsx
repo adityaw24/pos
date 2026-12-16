@@ -218,7 +218,6 @@ const RECEIPT_METHOD: Record<string, string> = {
 };
 
 const receiptTime = new Intl.DateTimeFormat("id-ID", {
-  timeZone: "Asia/Jakarta",
   dateStyle: "medium",
   timeStyle: "short",
 });
