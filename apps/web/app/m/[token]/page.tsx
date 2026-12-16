@@ -2,7 +2,10 @@
 
 import {
   Banknote,
+  Check,
   CircleCheck,
+  Copy,
+  Landmark,
   LoaderCircle,
   Minus,
   Plus,
@@ -10,11 +13,13 @@ import {
   RefreshCw,
   ShoppingBag,
   Store,
+  Timer,
   Utensils,
   X,
 } from "lucide-react";
 import Image from "next/image";
 import { useParams } from "next/navigation";
+import { QRCodeSVG } from "qrcode.react";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
@@ -57,8 +62,52 @@ type PlacedOrder = {
   customerName: string;
 };
 
+type PayMethod = "cash" | "qris" | "bank_transfer";
+type OnlineMethod = Exclude<PayMethod, "cash">;
+
+// Same list the API accepts for virtual accounts.
+const BANKS = ["BCA", "BNI", "BRI", "MANDIRI", "PERMATA"] as const;
+type Bank = (typeof BANKS)[number];
+
+type OnlinePayment = {
+  id: string;
+  method: OnlineMethod;
+  status: string;
+  amount: number;
+  expiresAt: string | null;
+  qrString?: string;
+  bank?: string;
+  accountNumber?: string;
+};
+
+const PAY_OPTIONS: { id: PayMethod; label: string; hint: string; Icon: typeof Banknote }[] = [
+  { id: "cash", label: "Tunai di kasir", hint: "Bayar kapan saja", Icon: Banknote },
+  { id: "qris", label: "QRIS", hint: "E-wallet / m-banking", Icon: QrCode },
+  { id: "bank_transfer", label: "Transfer VA", hint: "Virtual account bank", Icon: Landmark },
+];
+
 // Mirrors the API limit per product line.
 const MAX_QTY = 50;
+
+// The payment page re-checks the status this often until the webhook marks the order paid.
+const PAYMENT_POLL_MS = 4000;
+
+function paymentErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 503) return "Pembayaran online belum tersedia. Silakan bayar tunai di kasir.";
+    if (err.status === 502) return "Layanan pembayaran sedang bermasalah. Coba lagi, atau bayar tunai di kasir.";
+    if (err.status === 409 && err.message === "Order cancelled") return "Pesanan ini dibatalkan.";
+    if (err.status === 409) return "Pesanan ini sudah lunas.";
+    if (err.status === 429) return "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.";
+  }
+  return "Kode pembayaran gagal dibuat. Periksa koneksi lalu coba lagi.";
+}
+
+function formatCountdown(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes}:${String(totalSeconds % 60).padStart(2, "0")}`;
+}
 
 const rupiah = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -149,6 +198,14 @@ function TableMenu() {
   const [submitting, setSubmitting] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [placed, setPlaced] = useState<PlacedOrder | null>(null);
+  const [payMethod, setPayMethod] = useState<PayMethod>("cash");
+  const [bank, setBank] = useState<Bank>("BNI");
+  const [payment, setPayment] = useState<OnlinePayment | null>(null);
+  const [paid, setPaid] = useState(false);
+  const [paymentLoading, setPaymentLoading] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [now, setNow] = useState(0);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     let ignore = false;
@@ -185,6 +242,59 @@ function TableMenu() {
       // storage blocked or full: the cart just won't survive a refresh
     }
   }, [cart, ready, token]);
+
+  const placedId = placed?.order.id ?? null;
+  const waitingForPayment = placedId !== null && !paid && payment?.status === "pending";
+
+  // Poll until the webhook settles it; the page never decides on its own that the order is paid.
+  useEffect(() => {
+    if (!waitingForPayment || !placedId) return;
+    const timer = setInterval(() => {
+      api<{ paymentStatus: string; payments: OnlinePayment[] }>(`/api/public/orders/${placedId}/payments`)
+        .then((res) => {
+          if (res.paymentStatus === "paid") setPaid(true);
+          setPayment((prev) => (prev ? (res.payments.find((p) => p.id === prev.id) ?? prev) : prev));
+        })
+        .catch(() => {
+          // transient network error: the next tick retries
+        });
+    }, PAYMENT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waitingForPayment, placedId]);
+
+  // Drives the countdown; starts at 0 so nothing time-dependent renders before the first tick.
+  useEffect(() => {
+    if (!waitingForPayment) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [waitingForPayment]);
+
+  async function requestPayment(orderId: string, method: OnlineMethod, selectedBank: Bank) {
+    setPaymentLoading(true);
+    setPaymentError(null);
+    setCopied(false);
+    try {
+      const res = await api<{ payment: OnlinePayment }>(`/api/public/orders/${orderId}/payments`, {
+        method: "POST",
+        body: JSON.stringify(method === "qris" ? { method } : { method, bank: selectedBank }),
+      });
+      setPayment(res.payment);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.message === "Order already paid") setPaid(true);
+      setPaymentError(paymentErrorMessage(err));
+    } finally {
+      setPaymentLoading(false);
+    }
+  }
+
+  async function copyAccountNumber(accountNumber: string) {
+    try {
+      await navigator.clipboard.writeText(accountNumber);
+      setCopied(true);
+    } catch {
+      setPaymentError("Gagal menyalin. Salin nomor secara manual.");
+    }
+  }
 
   function setQty(productId: string, qty: number) {
     setCart((prev) => {
@@ -255,6 +365,24 @@ function TableMenu() {
     menu.outlet.serviceChargeBps > 0 ? `service ${percent(menu.outlet.serviceChargeBps)}` : null,
   ].filter(Boolean);
 
+  const paymentExpired =
+    payment !== null &&
+    (payment.status === "expired" ||
+      (payment.status === "pending" &&
+        now > 0 &&
+        payment.expiresAt !== null &&
+        new Date(payment.expiresAt).getTime() <= now));
+  const showPayment = payment !== null && payment.status === "pending" && !paymentExpired;
+  const remainingMs =
+    showPayment && payment?.expiresAt && now > 0 ? new Date(payment.expiresAt).getTime() - now : null;
+
+  function closePlaced() {
+    setPlaced(null);
+    setPayment(null);
+    setPaid(false);
+    setPaymentError(null);
+  }
+
   function closeSheet() {
     if (submitting) return;
     setSheetOpen(false);
@@ -282,9 +410,13 @@ function TableMenu() {
         }),
       });
       setPlaced({ ...result, customerName: name });
+      setPayment(null);
+      setPaid(false);
+      setPaymentError(null);
       setCart({});
       setNote("");
       setSheetOpen(false);
+      if (payMethod !== "cash") void requestPayment(result.order.id, payMethod, bank);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setState({ status: "invalid" });
@@ -577,9 +709,59 @@ function TableMenu() {
                 </div>
               </dl>
 
+              <fieldset className="space-y-2">
+                <legend className="mb-1.5 block text-sm font-medium">Metode bayar</legend>
+                <div className="grid grid-cols-3 gap-2">
+                  {PAY_OPTIONS.map(({ id, label, hint, Icon }) => {
+                    const active = payMethod === id;
+                    return (
+                      <label
+                        key={id}
+                        className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border p-2.5 text-center transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/30 ${
+                          active ? "border-primary bg-primary-soft text-primary" : "border-border bg-background hover:border-primary/40"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="pay-method"
+                          value={id}
+                          checked={active}
+                          onChange={() => setPayMethod(id)}
+                          className="sr-only"
+                        />
+                        <Icon className="h-5 w-5" aria-hidden="true" />
+                        <span className="text-xs font-semibold leading-tight">{label}</span>
+                        <span className="text-[10px] leading-tight text-muted">{hint}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {payMethod === "bank_transfer" && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="va-bank" className="block text-xs font-medium text-muted">
+                      Bank
+                    </label>
+                    <select
+                      id="va-bank"
+                      value={bank}
+                      onChange={(e) => setBank(e.target.value as Bank)}
+                      className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
+                    >
+                      {BANKS.map((code) => (
+                        <option key={code} value={code}>
+                          {code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </fieldset>
+
               <p className="flex items-start gap-2 rounded-xl bg-primary-soft px-3 py-2.5 text-sm text-primary">
-                <Banknote className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                Pesanan langsung diproses dapur. Bayar tunai di kasir kapan saja, sebelum atau sesudah makan.
+                <Utensils className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                {payMethod === "cash"
+                  ? "Pesanan langsung diproses dapur. Bayar tunai di kasir kapan saja, sebelum atau sesudah makan."
+                  : "Pesanan langsung diproses dapur. Kode pembayaran muncul setelah pesanan terkirim."}
               </p>
 
               {orderError && (
@@ -596,7 +778,9 @@ function TableMenu() {
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground shadow-sm shadow-primary/25 transition hover:bg-primary-hover disabled:opacity-50"
               >
                 {submitting && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                {submitting ? "Mengirim pesanan..." : `Pesan · ${rupiah.format(total)}`}
+                {submitting
+                  ? "Mengirim pesanan..."
+                  : `${payMethod === "cash" ? "Pesan" : "Pesan & bayar"} · ${rupiah.format(total)}`}
               </button>
             </div>
           </form>
@@ -625,7 +809,9 @@ function TableMenu() {
               </div>
 
               <div className="rounded-2xl bg-background p-4">
-                <p className="text-xs text-muted">Tunjukkan nomor ini saat bayar di kasir</p>
+                <p className="text-xs text-muted">
+                  {paid ? "Nomor pesanan" : "Tunjukkan nomor ini kalau bayar tunai di kasir"}
+                </p>
                 <p className="mt-1 break-all font-mono text-lg font-bold tracking-wide">
                   {placed.order.invoiceNo}
                 </p>
@@ -636,8 +822,134 @@ function TableMenu() {
 
               <p className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
                 <Utensils className="h-3.5 w-3.5" aria-hidden="true" />
-                Pesanan diteruskan ke dapur · Belum dibayar
+                Pesanan diteruskan ke dapur · {paid ? "Lunas" : "Belum dibayar"}
               </p>
+
+              {paid ? (
+                <p className="flex items-center justify-center gap-2 rounded-2xl bg-primary-soft p-4 text-sm font-semibold text-primary">
+                  <CircleCheck className="h-5 w-5" aria-hidden="true" />
+                  Pembayaran diterima. Terima kasih!
+                </p>
+              ) : paymentLoading ? (
+                <p className="flex items-center justify-center gap-2 rounded-2xl bg-background p-4 text-sm text-muted">
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Membuat kode pembayaran...
+                </p>
+              ) : showPayment && payment ? (
+                <div className="space-y-3 rounded-2xl border border-border bg-background p-4">
+                  {payment.qrString ? (
+                    <>
+                      <div className="mx-auto w-fit rounded-xl bg-white p-3">
+                        <QRCodeSVG
+                          value={payment.qrString}
+                          size={208}
+                          level="M"
+                          marginSize={2}
+                          title="QRIS pembayaran"
+                        />
+                      </div>
+                      <p className="text-xs text-muted">
+                        Scan dengan aplikasi e-wallet atau m-banking yang mendukung QRIS.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs text-muted">Virtual account {payment.bank}</p>
+                      <div className="flex items-center justify-center gap-2">
+                        <p className="break-all font-mono text-xl font-bold tracking-wider">
+                          {payment.accountNumber}
+                        </p>
+                        {payment.accountNumber && (
+                          <button
+                            type="button"
+                            onClick={() => copyAccountNumber(payment.accountNumber ?? "")}
+                            aria-label="Salin nomor virtual account"
+                            title="Salin"
+                            className="shrink-0 rounded-lg border border-border p-1.5 transition-colors hover:bg-surface-2"
+                          >
+                            {copied ? (
+                              <Check className="h-4 w-4 text-primary" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted">
+                        Transfer tepat {rupiah.format(payment.amount)} lewat m-banking atau ATM.
+                      </p>
+                    </>
+                  )}
+                  <div className="flex items-center justify-center gap-3 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-muted">
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      Menunggu pembayaran
+                    </span>
+                    {remainingMs !== null && (
+                      <span className="inline-flex items-center gap-1 font-semibold text-warning tabular-nums">
+                        <Timer className="h-3.5 w-3.5" aria-hidden="true" />
+                        {formatCountdown(remainingMs)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayment(null);
+                      setPaymentError(null);
+                    }}
+                    className="text-xs font-medium text-primary hover:underline"
+                  >
+                    Ganti metode bayar
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3 rounded-2xl border border-border bg-background p-4 text-left">
+                  {paymentExpired && (
+                    <p className="text-sm text-warning">Kode pembayaran kedaluwarsa. Buat kode baru di bawah.</p>
+                  )}
+                  {paymentError && (
+                    <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                      {paymentError}
+                    </p>
+                  )}
+                  <p className="text-sm font-medium">Bayar sekarang dari HP</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => requestPayment(placed.order.id, "qris", bank)}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                    >
+                      <QrCode className="h-4 w-4" aria-hidden="true" />
+                      QRIS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => requestPayment(placed.order.id, "bank_transfer", bank)}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                    >
+                      <Landmark className="h-4 w-4" aria-hidden="true" />
+                      VA {bank}
+                    </button>
+                  </div>
+                  <label htmlFor="va-bank-later" className="sr-only">
+                    Bank virtual account
+                  </label>
+                  <select
+                    id="va-bank-later"
+                    value={bank}
+                    onChange={(e) => setBank(e.target.value as Bank)}
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  >
+                    {BANKS.map((code) => (
+                      <option key={code} value={code}>
+                        Bank {code}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-muted">Atau bayar tunai di kasir dengan menunjukkan nomor pesanan di atas.</p>
+                </div>
+              )}
 
               <ul className="space-y-1 text-left text-sm">
                 {placed.items.map((item) => (
@@ -650,14 +962,19 @@ function TableMenu() {
                 ))}
               </ul>
             </div>
-            <div className="border-t border-border bg-surface-2/50 px-6 py-4">
+            <div className="space-y-2 border-t border-border bg-surface-2/50 px-6 py-4">
+              {showPayment && (
+                <p className="text-center text-xs text-muted">
+                  Tetap di layar ini sampai pembayaran terkonfirmasi.
+                </p>
+              )}
               <button
                 type="button"
-                onClick={() => setPlaced(null)}
+                onClick={closePlaced}
                 autoFocus
                 className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
               >
-                Kembali ke menu
+                {paid ? "Selesai" : "Kembali ke menu"}
               </button>
             </div>
           </div>
