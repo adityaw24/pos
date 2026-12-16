@@ -1,4 +1,4 @@
-import { pool } from "@pos/db";
+import { db, eq, outlets, pool } from "@pos/db";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
@@ -47,14 +47,23 @@ app.get("/health/db", async (c) => {
   }
 });
 
-app.get("/api/me", requireAuth(), (c) => {
+app.get("/api/me", requireAuth(), async (c) => {
   const user = c.get("user");
+  const [outlet] = await db
+    .select({
+      name: outlets.name,
+      taxRateBps: outlets.taxRateBps,
+      serviceChargeBps: outlets.serviceChargeBps,
+    })
+    .from(outlets)
+    .where(eq(outlets.id, user.outletId));
   return c.json({
     id: user.id,
     name: user.name,
     email: user.email,
     role: user.role,
     outletId: user.outletId,
+    outlet: outlet ?? null,
   });
 });
 
