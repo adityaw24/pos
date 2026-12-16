@@ -10,6 +10,7 @@ import {
   Minus,
   Plus,
   QrCode,
+  ReceiptText,
   RefreshCw,
   ShoppingBag,
   Store,
@@ -52,6 +53,8 @@ type PlacedOrder = {
   order: {
     id: string;
     invoiceNo: string;
+    status: string;
+    paymentStatus: string;
     subtotal: number;
     serviceCharge: number;
     tax: number;
@@ -61,6 +64,49 @@ type PlacedOrder = {
   items: { name: string; unitPrice: number; qty: number; lineTotal: number }[];
   customerName: string;
 };
+
+type StoredOrder = PlacedOrder & { savedAt: number };
+
+const KITCHEN_STEPS = [
+  { status: "preparing", label: "Dibuat" },
+  { status: "ready", label: "Siap" },
+  { status: "served", label: "Diantar" },
+] as const;
+
+// Kitchen progress is re-checked this often while the order dialog is open.
+const STATUS_POLL_MS = 5000;
+
+// Orders placed from this phone, so the customer can reopen them after closing the dialog or refreshing.
+const ordersKey = (token: string) => `pos-orders:${token}`;
+const STORED_ORDERS_MAX = 5;
+const STORED_ORDERS_TTL_MS = 12 * 60 * 60 * 1000;
+
+function readStoredOrders(token: string): StoredOrder[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(ordersKey(token)) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    const cutoff = Date.now() - STORED_ORDERS_TTL_MS;
+    return raw
+      .filter(
+        (entry): entry is StoredOrder =>
+          typeof entry?.savedAt === "number" &&
+          entry.savedAt > cutoff &&
+          typeof entry?.order?.id === "string" &&
+          Array.isArray(entry?.items),
+      )
+      .slice(0, STORED_ORDERS_MAX);
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredOrders(token: string, orders: StoredOrder[]) {
+  try {
+    localStorage.setItem(ordersKey(token), JSON.stringify(orders));
+  } catch {
+    // storage blocked or full: orders just won't be listed after a refresh
+  }
+}
 
 type PayMethod = "cash" | "qris" | "bank_transfer";
 type OnlineMethod = Exclude<PayMethod, "cash">;
@@ -206,6 +252,8 @@ function TableMenu() {
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [now, setNow] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [storedOrders, setStoredOrders] = useState<StoredOrder[]>([]);
+  const [ordersOpen, setOrdersOpen] = useState(false);
 
   useEffect(() => {
     let ignore = false;
@@ -214,6 +262,7 @@ function TableMenu() {
         if (ignore) return;
         // sessionStorage always mirrors the cart, so this restores it after a refresh or a reload.
         setCart(pruneCart(readStoredCart(token), menu));
+        setStoredOrders(readStoredOrders(token));
         setState({ status: "ready", menu });
       })
       .catch((err: unknown) => {
@@ -261,6 +310,38 @@ function TableMenu() {
     }, PAYMENT_POLL_MS);
     return () => clearInterval(timer);
   }, [waitingForPayment, placedId]);
+
+  const placedStatus = placed?.order.status ?? null;
+  const trackOrder =
+    placedId !== null && placedStatus !== "cancelled" && !(placedStatus === "served" && paid);
+
+  // Kitchen progress (and cash paid at the counter) for the order in the dialog.
+  useEffect(() => {
+    if (!trackOrder || !placedId) return;
+    let ignore = false;
+    const refresh = () => {
+      api<{ order: { id: string; status: string; paymentStatus: string } }>(`/api/public/orders/${placedId}`)
+        .then((res) => {
+          if (ignore) return;
+          setPlaced((prev) =>
+            prev && prev.order.id === placedId
+              ? { ...prev, order: { ...prev.order, status: res.order.status, paymentStatus: res.order.paymentStatus } }
+              : prev,
+          );
+          if (res.order.paymentStatus === "paid") setPaid(true);
+        })
+        .catch(() => {
+          // transient network error: the next tick retries
+        });
+    };
+    const first = setTimeout(refresh, 0);
+    const timer = setInterval(refresh, STATUS_POLL_MS);
+    return () => {
+      ignore = true;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [trackOrder, placedId]);
 
   // Drives the countdown; starts at 0 so nothing time-dependent renders before the first tick.
   useEffect(() => {
@@ -376,11 +457,39 @@ function TableMenu() {
   const remainingMs =
     showPayment && payment?.expiresAt && now > 0 ? new Date(payment.expiresAt).getTime() - now : null;
 
+  const cancelled = placed?.order.status === "cancelled";
+  const stepIndex = Math.max(
+    0,
+    KITCHEN_STEPS.findIndex((step) => step.status === placed?.order.status),
+  );
+
   function closePlaced() {
     setPlaced(null);
     setPayment(null);
     setPaid(false);
     setPaymentError(null);
+  }
+
+  // Reopens an earlier order and picks up a QR/VA that is still waiting for payment.
+  function openStored(entry: StoredOrder) {
+    const orderId = entry.order.id;
+    setOrdersOpen(false);
+    setPlaced(entry);
+    setPayment(null);
+    setPaid(entry.order.paymentStatus === "paid");
+    setPaymentError(null);
+    setCopied(false);
+    api<{ paymentStatus: string; payments: OnlinePayment[] }>(`/api/public/orders/${orderId}/payments`)
+      .then((res) => {
+        if (res.paymentStatus === "paid") setPaid(true);
+        const pending = res.payments.find(
+          (p) => p.status === "pending" && (p.method === "qris" || p.method === "bank_transfer"),
+        );
+        if (pending) setPayment(pending);
+      })
+      .catch(() => {
+        // the dialog still works; the customer can create a new payment code
+      });
   }
 
   function closeSheet() {
@@ -409,7 +518,14 @@ function TableMenu() {
           items: lines.map((line) => ({ productId: line.product.id, qty: line.qty })),
         }),
       });
-      setPlaced({ ...result, customerName: name });
+      const entry: StoredOrder = { ...result, customerName: name, savedAt: Date.now() };
+      const nextStored = [entry, ...storedOrders.filter((o) => o.order.id !== entry.order.id)].slice(
+        0,
+        STORED_ORDERS_MAX,
+      );
+      setStoredOrders(nextStored);
+      writeStoredOrders(token, nextStored);
+      setPlaced(entry);
       setPayment(null);
       setPaid(false);
       setPaymentError(null);
@@ -445,7 +561,21 @@ function TableMenu() {
               </p>
             </div>
           </div>
-          <ThemeToggle />
+          <div className="flex shrink-0 items-center gap-2">
+            {storedOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  storedOrders.length === 1 ? openStored(storedOrders[0]) : setOrdersOpen(true)
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+              >
+                <ReceiptText className="h-4 w-4" aria-hidden="true" />
+                Pesananku{storedOrders.length > 1 ? ` (${storedOrders.length})` : ""}
+              </button>
+            )}
+            <ThemeToggle />
+          </div>
         </div>
 
         {pills.length > 2 && (
@@ -787,6 +917,56 @@ function TableMenu() {
         </div>
       )}
 
+      {ordersOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="orders-title"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setOrdersOpen(false);
+          }}
+          className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div className="w-full max-w-md space-y-3 rounded-t-3xl border border-border bg-surface p-5 shadow-2xl sm:rounded-3xl">
+            <div className="flex items-center justify-between">
+              <h2 id="orders-title" className="text-lg font-semibold">
+                Pesananku
+              </h2>
+              <button
+                type="button"
+                onClick={() => setOrdersOpen(false)}
+                aria-label="Tutup"
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <ul className="space-y-2">
+              {storedOrders.map((entry) => (
+                <li key={entry.order.id}>
+                  <button
+                    type="button"
+                    onClick={() => openStored(entry)}
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border border-border bg-background p-4 text-left transition-colors hover:border-primary/50"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate font-mono text-sm font-semibold">
+                        {entry.order.invoiceNo}
+                      </span>
+                      <span className="block truncate text-xs text-muted">
+                        {entry.items.map((item) => `${item.qty}× ${item.name}`).join(", ")}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-bold tabular-nums">{rupiah.format(entry.order.total)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-muted">Tersimpan di HP ini selama 12 jam.</p>
+          </div>
+        </div>
+      )}
+
       {placed && (
         <div
           role="dialog"
@@ -801,7 +981,7 @@ function TableMenu() {
               </span>
               <div>
                 <h2 id="placed-title" className="text-lg font-semibold">
-                  Pesanan terkirim
+                  {cancelled ? "Pesanan dibatalkan" : "Pesanan terkirim"}
                 </h2>
                 <p className="text-sm text-muted">
                   Atas nama {placed.customerName} · {placed.table.name}
@@ -820,12 +1000,40 @@ function TableMenu() {
                 </p>
               </div>
 
-              <p className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
-                <Utensils className="h-3.5 w-3.5" aria-hidden="true" />
-                Pesanan diteruskan ke dapur · {paid ? "Lunas" : "Belum dibayar"}
-              </p>
+              {cancelled ? (
+                <p role="status" className="rounded-2xl bg-danger-soft p-4 text-sm font-medium text-danger">
+                  Pesanan ini dibatalkan kasir. Tanyakan ke kasir kalau ada yang keliru.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted">
+                    <Utensils className="h-3.5 w-3.5" aria-hidden="true" />
+                    Status dapur · {paid ? "Lunas" : "Belum dibayar"}
+                  </p>
+                  <ol className="grid grid-cols-3 gap-2 text-xs" aria-label="Status pesanan">
+                    {KITCHEN_STEPS.map((step, index) => {
+                      const current = index === stepIndex;
+                      return (
+                        <li
+                          key={step.status}
+                          aria-current={current ? "step" : undefined}
+                          className={`rounded-xl px-2 py-2 font-semibold ${
+                            current
+                              ? "bg-primary text-primary-foreground shadow-sm shadow-primary/30"
+                              : index < stepIndex
+                                ? "bg-primary-soft text-primary"
+                                : "bg-surface-2 text-muted"
+                          }`}
+                        >
+                          {step.label}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              )}
 
-              {paid ? (
+              {cancelled ? null : paid ? (
                 <p className="flex items-center justify-center gap-2 rounded-2xl bg-primary-soft p-4 text-sm font-semibold text-primary">
                   <CircleCheck className="h-5 w-5" aria-hidden="true" />
                   Pembayaran diterima. Terima kasih!
