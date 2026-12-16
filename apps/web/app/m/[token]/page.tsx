@@ -5,6 +5,7 @@ import {
   Check,
   CircleCheck,
   Copy,
+  Download,
   ImagePlus,
   Landmark,
   LoaderCircle,
@@ -21,8 +22,8 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import { useParams } from "next/navigation";
-import { QRCodeSVG } from "qrcode.react";
-import { Suspense, useEffect, useState, type FormEvent } from "react";
+import { QRCodeCanvas } from "qrcode.react";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -101,6 +102,12 @@ function readStoredOrders(token: string): StoredOrder[] {
   } catch {
     return [];
   }
+}
+
+// Outside the component so the timestamp is taken only when an order is placed, never during render.
+function rememberOrder(entry: PlacedOrder, current: StoredOrder[]): StoredOrder[] {
+  const stored: StoredOrder = { ...entry, savedAt: Date.now() };
+  return [stored, ...current.filter((o) => o.order.id !== entry.order.id)].slice(0, STORED_ORDERS_MAX);
 }
 
 function writeStoredOrders(token: string, orders: StoredOrder[]) {
@@ -284,6 +291,8 @@ function TableMenu() {
   const [manualStatus, setManualStatus] = useState<ManualStatus>("none");
   const [manualUploading, setManualUploading] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
+  // Canvas (not SVG) so the QR can be saved as a PNG that e-wallet apps can scan from the gallery.
+  const qrCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     let ignore = false;
@@ -448,6 +457,15 @@ function TableMenu() {
     } finally {
       setManualUploading(false);
     }
+  }
+
+  function downloadQr(invoiceNo: string) {
+    const canvas = qrCanvasRef.current;
+    if (!canvas) return;
+    const link = document.createElement("a");
+    link.href = canvas.toDataURL("image/png");
+    link.download = `QRIS-${invoiceNo}.png`;
+    link.click();
   }
 
   async function copyAccountNumber(accountNumber: string) {
@@ -615,11 +633,8 @@ function TableMenu() {
           items: lines.map((line) => ({ productId: line.product.id, qty: line.qty })),
         }),
       });
-      const entry: StoredOrder = { ...result, customerName: name, savedAt: Date.now() };
-      const nextStored = [entry, ...storedOrders.filter((o) => o.order.id !== entry.order.id)].slice(
-        0,
-        STORED_ORDERS_MAX,
-      );
+      const entry: PlacedOrder = { ...result, customerName: name };
+      const nextStored = rememberOrder(entry, storedOrders);
       setStoredOrders(nextStored);
       writeStoredOrders(token, nextStored);
       setPlaced(entry);
@@ -1252,16 +1267,27 @@ function TableMenu() {
                   {payment.qrString ? (
                     <>
                       <div className="mx-auto w-fit rounded-xl bg-white p-3">
-                        <QRCodeSVG
+                        <QRCodeCanvas
+                          ref={qrCanvasRef}
                           value={payment.qrString}
                           size={208}
                           level="M"
                           marginSize={2}
-                          title="QRIS pembayaran"
+                          role="img"
+                          aria-label="QRIS pembayaran"
                         />
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => downloadQr(placed.order.invoiceNo)}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                        Simpan QR
+                      </button>
                       <p className="text-xs text-muted">
-                        Scan dengan aplikasi e-wallet atau m-banking yang mendukung QRIS.
+                        Scan dengan aplikasi e-wallet atau m-banking yang mendukung QRIS. Kalau bayar dari HP ini,
+                        simpan QR lalu pilih gambar dari galeri di aplikasi pembayaran.
                       </p>
                     </>
                   ) : (

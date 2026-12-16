@@ -163,7 +163,8 @@ paymentRoutes.post(
       : {
           type: "QR_CODE",
           reusability: "ONE_TIME_USE",
-          qrCode: { channelCode: "QRIS", channelProperties: { expiresAt } },
+          // Xendit rejects expires_at for QRIS; our own expiresAt only stops showing/reusing the code.
+          qrCode: { channelCode: "QRIS" },
         };
 
     let request;
@@ -180,9 +181,19 @@ paymentRoutes.post(
         },
       });
     } catch (err) {
+      // Validation details name the rejected fields; they carry no keys or customer secrets.
       console.error(
         "xendit create payment request failed",
-        err instanceof XenditSdkError ? { status: err.status, errorCode: err.errorCode } : err,
+        err instanceof XenditSdkError
+          ? {
+              method: input.method,
+              bank,
+              status: err.status,
+              errorCode: err.errorCode,
+              errorMessage: err.errorMessage,
+              errors: (err.rawResponse as { errors?: unknown } | undefined)?.errors,
+            }
+          : err,
       );
       return c.json({ error: "Payment provider error" }, 502);
     }

@@ -94,6 +94,8 @@ type QueueOrder = {
   createdAt: string;
   tableName: string | null;
   items: { name: string; qty: number; lineTotal: number }[];
+  // Manual transfer proof waiting for the cashier; proofUrl is a short-lived signed link.
+  transferProof: { paymentId: string; proofUrl: string } | null;
 };
 
 type QueueAction = { id: string; kind: "pay" | "cancel" };
@@ -220,7 +222,11 @@ export default function KasirPage() {
       if (event.type === "order.created" || event.type === "order.cancelled") loadProducts();
       if (
         canQueue &&
-        (event.type === "order.created" || event.type === "order.paid" || event.type === "order.cancelled")
+        (event.type === "order.created" ||
+          event.type === "order.paid" ||
+          event.type === "order.cancelled" ||
+          event.type === "payment.proof" ||
+          event.type === "payment.rejected")
       ) {
         loadQueue();
       }
@@ -441,6 +447,35 @@ export default function KasirPage() {
       setQueuePending(false);
       loadQueue();
       loadProducts();
+    }
+  }
+
+  async function handleTransferProof(order: QueueOrder, decision: "confirm" | "reject") {
+    const proof = order.transferProof;
+    if (queuePending || !proof) return;
+    const ok = window.confirm(
+      decision === "confirm"
+        ? `Sudah cek mutasi rekening dan ${formatRupiah(order.total)} benar-benar masuk? Order ${order.invoiceNo} akan ditandai lunas.`
+        : `Tolak bukti transfer ${order.invoiceNo}? Customer diminta upload ulang.`,
+    );
+    if (!ok) return;
+    setQueuePending(true);
+    setQueueError(null);
+    setQueueAction(null);
+    try {
+      await api(`/api/payments/${proof.paymentId}/${decision}`, { method: "POST" });
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+        setQueueError("Bukti ini sudah diproses, atau order sudah dibayar/dibatalkan. Antrean sudah diperbarui.");
+      } else {
+        setQueueError(
+          decision === "confirm" ? "Gagal mengonfirmasi transfer. Coba lagi." : "Gagal menolak bukti. Coba lagi.",
+        );
+      }
+    } finally {
+      setQueuePending(false);
+      loadQueue();
     }
   }
 
@@ -1163,6 +1198,59 @@ export default function KasirPage() {
 
                         {order.note && (
                           <p className="rounded-lg bg-surface-2 px-3 py-2 text-xs">Catatan: {order.note}</p>
+                        )}
+
+                        {order.transferProof && (
+                          <div className="space-y-3 rounded-xl border border-warning/40 bg-warning-soft/40 p-3">
+                            <div className="flex items-start gap-3">
+                              <a
+                                href={order.transferProof.proofUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Buka bukti transfer ${order.invoiceNo} di tab baru`}
+                                className="block h-20 w-16 shrink-0 overflow-hidden rounded-lg border border-border bg-surface"
+                              >
+                                <Image
+                                  src={order.transferProof.proofUrl}
+                                  alt=""
+                                  width={64}
+                                  height={80}
+                                  unoptimized
+                                  className="h-full w-full object-cover"
+                                />
+                              </a>
+                              <div className="min-w-0 space-y-1">
+                                <p className="text-sm font-semibold text-warning">Bukti transfer menunggu cek</p>
+                                <p className="text-xs text-muted">
+                                  Bukti bisa dipalsukan. Konfirmasi hanya setelah {formatRupiah(order.total)} terlihat
+                                  di mutasi rekening outlet.
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleTransferProof(order, "reject")}
+                                disabled={queuePending}
+                                className="rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-40"
+                              >
+                                Tolak
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTransferProof(order, "confirm")}
+                                disabled={queuePending}
+                                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-40"
+                              >
+                                {queuePending ? (
+                                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <CircleCheck className="h-4 w-4" aria-hidden="true" />
+                                )}
+                                Konfirmasi transfer
+                              </button>
+                            </div>
+                          </div>
                         )}
 
                         {action === "pay" ? (
