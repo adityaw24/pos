@@ -20,6 +20,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { Select } from "@/components/select";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -802,7 +803,7 @@ export default function KelolaPage() {
           aria-modal="true"
           aria-labelledby="product-form-title"
           onKeyDown={(event) => {
-            if (event.key === "Escape") closeForm();
+            if (event.key === "Escape" && !event.defaultPrevented) closeForm();
           }}
           className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
@@ -897,19 +898,15 @@ export default function KelolaPage() {
                   <label htmlFor="category" className={labelClass}>
                     Kategori
                   </label>
-                  <select
+                  <Select
                     id="category"
                     value={draft.categoryId}
-                    onChange={(e) => updateDraft("categoryId", e.target.value)}
-                    className={inputClass}
-                  >
-                    <option value="">Tanpa kategori</option>
-                    {categories.map((category) => (
-                      <option key={category.id} value={category.id}>
-                        {category.name}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(value) => updateDraft("categoryId", value)}
+                    options={[
+                      { value: "", label: "Tanpa kategori" },
+                      ...categories.map((category) => ({ value: category.id, label: category.name })),
+                    ]}
+                  />
                 </div>
 
                 <div className="space-y-1.5">

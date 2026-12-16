@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import { Select } from "@/components/select";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -53,7 +54,39 @@ const ROLE_LABEL: Record<Me["role"], string> = {
   kitchen: "Dapur",
 };
 
+const ROLE_TONE: Record<Me["role"], string> = {
+  owner: "bg-primary-soft text-primary",
+  admin: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+  cashier: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  kitchen: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+};
+
 const STAFF_ROLES: StaffRole[] = ["cashier", "kitchen", "admin"];
+
+const initials = (name: string) =>
+  name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => word[0]?.toUpperCase() ?? "")
+    .join("") || "?";
+
+const STRENGTH = [
+  { label: "Terlalu pendek", bar: "bg-danger" },
+  { label: "Lemah", bar: "bg-danger" },
+  { label: "Cukup", bar: "bg-warning" },
+  { label: "Kuat", bar: "bg-primary" },
+  { label: "Sangat kuat", bar: "bg-primary" },
+] as const;
+
+function passwordStrength(password: string): number {
+  if (password.length < MIN_PASSWORD) return 0;
+  let score = 1;
+  if (password.length >= 12) score += 1;
+  if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score += 1;
+  if (/\d/.test(password) && /[^A-Za-z0-9]/.test(password)) score += 1;
+  return score;
+}
 
 const MIN_PASSWORD = 8;
 
@@ -354,6 +387,9 @@ export default function PengaturanPage() {
     taxBps === null || exampleService === null
       ? null
       : Math.round(((EXAMPLE_SUBTOTAL + exampleService) * taxBps) / 10_000);
+  const isManager = me?.role === "owner" || me?.role === "admin";
+  const activeStaff = staff?.filter((user) => user.active).length ?? 0;
+  const strength = passwordStrength(newPassword);
 
   return (
     <div className="flex min-h-dvh flex-1 flex-col">
@@ -368,28 +404,81 @@ export default function PengaturanPage() {
           </Link>
           <div className="min-w-0">
             <h1 className="truncate text-base font-semibold leading-tight">Pengaturan</h1>
-            <p className="truncate text-xs text-muted">{me ? `${me.name} · ${me.email}` : "Memuat..."}</p>
+            <p className="truncate text-xs text-muted">Akun, outlet, dan karyawan</p>
           </div>
         </div>
         <ThemeToggle />
       </header>
 
-      <main className="mx-auto w-full max-w-2xl flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
+      <main className="flex-1 px-4 py-5 sm:px-6 sm:py-6">
+        <div className="mx-auto w-full max-w-7xl space-y-5">
         {loadError && (
           <p role="alert" className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger">
             {loadError}
           </p>
         )}
 
+        {!me && !loadError && <div className="h-32 animate-pulse rounded-3xl bg-surface-2" />}
+
         {me && (
+          <section className="relative overflow-hidden rounded-3xl border border-primary/20 bg-gradient-to-br from-primary/20 via-primary-soft to-surface p-5 shadow-sm sm:p-6">
+            <div
+              className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-primary/20 blur-3xl"
+              aria-hidden="true"
+            />
+            <div className="relative flex flex-wrap items-center gap-4">
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-primary text-xl font-bold text-primary-foreground shadow-lg shadow-primary/30">
+                {initials(me.name)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium uppercase tracking-wider text-primary">Masuk sebagai</p>
+                <p className="truncate text-xl font-bold sm:text-2xl">{me.name}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="truncate text-sm text-muted">{me.email}</span>
+                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${ROLE_TONE[me.role]}`}>
+                    {ROLE_LABEL[me.role]}
+                  </span>
+                </div>
+              </div>
+              {isManager && (
+                <dl className="grid w-full grid-cols-3 gap-2 sm:w-auto sm:min-w-[22rem]">
+                  {[
+                    { label: "Karyawan aktif", value: staff ? String(activeStaff) : "–" },
+                    { label: "Pajak", value: form && taxBps !== null ? `${form.tax}%` : "–" },
+                    { label: "Service", value: form && serviceBps !== null ? `${form.service}%` : "–" },
+                  ].map((stat) => (
+                    <div key={stat.label} className="rounded-2xl border border-border/60 bg-surface/80 px-3 py-2.5 backdrop-blur">
+                      <dt className="truncate text-[11px] font-medium text-muted">{stat.label}</dt>
+                      <dd className="text-lg font-bold tabular-nums">{stat.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </div>
+          </section>
+        )}
+
+        {me && (
+        <div
+          className={
+            isManager
+              ? "grid items-start gap-5 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]"
+              : "mx-auto grid w-full max-w-xl gap-5"
+          }
+        >
+        <div className="space-y-5 lg:sticky lg:top-24">
           <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
-            <h2 className="flex items-center gap-2 text-sm font-semibold">
-              <LockKeyhole className="h-4 w-4 text-primary" aria-hidden="true" />
-              Ganti password
-            </h2>
-            <p className="mt-1 text-xs text-muted">
-              Setelah diganti, perangkat lain yang memakai akun ini otomatis keluar.
-            </p>
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                <LockKeyhole className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-semibold">Ganti password</h2>
+                <p className="text-xs text-muted">
+                  Setelah diganti, perangkat lain yang memakai akun ini otomatis keluar.
+                </p>
+              </div>
+            </div>
             <form onSubmit={changePassword} className="mt-4 space-y-3" noValidate>
               {(
                 [
@@ -414,6 +503,32 @@ export default function PengaturanPage() {
                     }}
                     className={inputClass}
                   />
+                  {field.id === "new-password" && newPassword && (
+                    <div className="space-y-1 pt-1" aria-live="polite">
+                      <div className="grid grid-cols-4 gap-1" aria-hidden="true">
+                        {[1, 2, 3, 4].map((step) => (
+                          <span
+                            key={step}
+                            className={`h-1.5 rounded-full transition-colors ${
+                              strength >= step ? STRENGTH[strength].bar : "bg-surface-2"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-muted">
+                        Kekuatan: <span className="font-semibold text-foreground">{STRENGTH[strength].label}</span>
+                      </p>
+                    </div>
+                  )}
+                  {field.id === "confirm-password" && confirmPassword && (
+                    <p
+                      className={`pt-1 text-[11px] font-medium ${
+                        confirmPassword === newPassword ? "text-primary" : "text-danger"
+                      }`}
+                    >
+                      {confirmPassword === newPassword ? "Password cocok" : "Belum sama dengan password baru"}
+                    </p>
+                  )}
                 </div>
               ))}
               {passwordError && (
@@ -454,23 +569,37 @@ export default function PengaturanPage() {
               </div>
             </form>
           </section>
-        )}
 
-        {me && (me.role === "owner" || me.role === "admin") && (
+          {!isManager && (
+            <div className="flex items-start gap-3 rounded-2xl border border-dashed border-border bg-surface p-5 text-sm text-muted">
+              <Users className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+              <p>Pajak, service, dan akun karyawan diatur oleh owner. Kalau lupa password, minta owner mengatur ulang.</p>
+            </div>
+          )}
+        </div>
+
+        {isManager && (
+        <div className="min-w-0 space-y-5">
           <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
-            <h2 className="flex items-center gap-2 text-sm font-semibold">
-              <Store className="h-4 w-4 text-primary" aria-hidden="true" />
-              Outlet, pajak & service
-            </h2>
-            <p className="mt-1 text-xs text-muted">
-              Berlaku untuk order baru di kasir dan di QR meja. Order lama tetap memakai tarif saat transaksi.
-              {!isOwner && " Hanya owner yang bisa mengubah."}
-            </p>
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                <Store className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-semibold">Outlet, pajak &amp; service</h2>
+                <p className="text-xs text-muted">
+                  Berlaku untuk order baru di kasir dan di QR meja. Order lama tetap memakai tarif saat transaksi.
+                  {!isOwner && " Hanya owner yang bisa mengubah."}
+                </p>
+              </div>
+            </div>
 
             {!form ? (
               <div className="mt-4 h-40 animate-pulse rounded-xl bg-surface-2" />
             ) : (
-              <form onSubmit={saveOutlet} className="mt-4 space-y-4" noValidate>
+              <form onSubmit={saveOutlet} className="mt-5 space-y-4" noValidate>
+                <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
+                <div className="space-y-4">
                 <div className="space-y-1.5">
                   <label htmlFor="outlet-name" className="block text-sm font-medium">
                     Nama outlet
@@ -514,18 +643,34 @@ export default function PengaturanPage() {
                   ))}
                 </div>
 
-                <div className="rounded-xl bg-background p-3 text-xs text-muted">
-                  <p className="mb-1 font-medium text-foreground">Contoh untuk subtotal {rupiah.format(EXAMPLE_SUBTOTAL)}</p>
+                </div>
+
+                <div className="rounded-2xl border border-dashed border-border bg-background p-4 text-sm">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-muted">Simulasi struk</p>
+                  <p className="mt-0.5 truncate font-semibold">{form.name.trim() || "Nama outlet"}</p>
                   {exampleService === null || exampleTax === null ? (
-                    <p>Isi pajak dan service dengan angka 0–{MAX_PERCENT}.</p>
-                  ) : (
-                    <p className="tabular-nums">
-                      Service {rupiah.format(exampleService)} + pajak {rupiah.format(exampleTax)} = total{" "}
-                      <span className="font-semibold text-foreground">
-                        {rupiah.format(EXAMPLE_SUBTOTAL + exampleService + exampleTax)}
-                      </span>
+                    <p className="mt-3 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
+                      Isi pajak dan service dengan angka 0–{MAX_PERCENT}.
                     </p>
+                  ) : (
+                    <dl className="mt-3 space-y-1.5 tabular-nums">
+                      {[
+                        { label: "Subtotal", value: EXAMPLE_SUBTOTAL },
+                        { label: `Service (${form.service}%)`, value: exampleService },
+                        { label: `Pajak (${form.tax}%)`, value: exampleTax },
+                      ].map((row) => (
+                        <div key={row.label} className="flex justify-between gap-3 text-muted">
+                          <dt>{row.label}</dt>
+                          <dd>{rupiah.format(row.value)}</dd>
+                        </div>
+                      ))}
+                      <div className="flex justify-between gap-3 border-t border-dashed border-border pt-2 text-base font-bold">
+                        <dt>Total</dt>
+                        <dd className="text-primary">{rupiah.format(EXAMPLE_SUBTOTAL + exampleService + exampleTax)}</dd>
+                      </div>
+                    </dl>
                   )}
+                </div>
                 </div>
 
                 {outletError && (
@@ -555,18 +700,27 @@ export default function PengaturanPage() {
               </form>
             )}
           </section>
-        )}
 
-        {me && (me.role === "owner" || me.role === "admin") && (
           <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
-            <h2 className="flex items-center gap-2 text-sm font-semibold">
-              <Users className="h-4 w-4 text-primary" aria-hidden="true" />
-              Karyawan
-            </h2>
-            <p className="mt-1 text-xs text-muted">
-              Kasir bisa transaksi dan antrean, dapur hanya layar dapur, admin bisa kelola produk dan meja.
-              {!isOwner && " Hanya owner yang bisa menambah atau mengubah akun."}
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                  <Users className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="font-semibold">Karyawan</h2>
+                  <p className="text-xs text-muted">
+                    Kasir bisa transaksi dan antrean, dapur hanya layar dapur, admin bisa kelola produk dan meja.
+                    {!isOwner && " Hanya owner yang bisa menambah atau mengubah akun."}
+                  </p>
+                </div>
+              </div>
+              {staff && (
+                <span className="shrink-0 rounded-full bg-surface-2 px-3 py-1 text-xs font-semibold tabular-nums">
+                  {activeStaff} aktif · {staff.length} akun
+                </span>
+              )}
+            </div>
 
             {staffError && (
               <p role="alert" className="mt-3 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
@@ -582,47 +736,70 @@ export default function PengaturanPage() {
             {!staff ? (
               <div className="mt-4 h-32 animate-pulse rounded-xl bg-surface-2" />
             ) : (
-              <ul className="mt-4 divide-y divide-border">
+              <ul className="mt-4 grid gap-3 xl:grid-cols-2">
                 {staff.map((user) => {
                   const editable = isOwner && user.role !== "owner" && user.id !== me.id;
                   const busy = busyId === user.id;
                   return (
-                    <li key={user.id} className={`space-y-2 py-3 ${user.active ? "" : "opacity-60"}`}>
-                      <div className="flex flex-wrap items-center gap-3">
+                    <li
+                      key={user.id}
+                      className={`space-y-3 rounded-2xl border p-3.5 transition-colors ${
+                        user.active ? "border-border bg-background/60 hover:border-primary/30" : "border-dashed border-border opacity-60"
+                      } ${resetId === user.id ? "xl:col-span-2" : ""}`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-sm font-bold ${ROLE_TONE[user.role]}`}
+                          aria-hidden="true"
+                        >
+                          {initials(user.name)}
+                        </span>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium">
+                          <p className="truncate text-sm font-semibold">
                             {user.name}
-                            {user.id === me.id && <span className="text-muted"> (kamu)</span>}
+                            {user.id === me.id && <span className="font-normal text-muted"> (kamu)</span>}
                           </p>
                           <p className="truncate text-xs text-muted">{user.email}</p>
                         </div>
-                        {editable ? (
-                          <>
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            user.active ? ROLE_TONE[user.role] : "bg-surface-2 text-muted"
+                          }`}
+                        >
+                          {ROLE_LABEL[user.role]}
+                          {!user.active && " · nonaktif"}
+                        </span>
+                      </div>
+                      {editable && (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
                             <label htmlFor={`role-${user.id}`} className="sr-only">
                               Role {user.name}
                             </label>
-                            <select
-                              id={`role-${user.id}`}
-                              value={user.role}
-                              disabled={busy}
-                              onChange={(event) => updateStaff(user, { role: event.target.value as StaffRole })}
-                              className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm outline-none focus:border-primary"
-                            >
-                              {STAFF_ROLES.map((role) => (
-                                <option key={role} value={role}>
-                                  {ROLE_LABEL[role]}
-                                </option>
-                              ))}
-                            </select>
+                            <div className="min-w-0 flex-1">
+                              <Select
+                                id={`role-${user.id}`}
+                                size="sm"
+                                value={user.role}
+                                disabled={busy}
+                                onValueChange={(value) => updateStaff(user, { role: value as StaffRole })}
+                                options={STAFF_ROLES.map((role) => ({ value: role, label: ROLE_LABEL[role] }))}
+                              />
+                            </div>
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => (resetId === user.id ? setResetId(null) : openReset(user))}
                               aria-label={`Reset password ${user.name}`}
+                              aria-expanded={resetId === user.id}
                               title="Reset password"
-                              className="rounded-lg border border-border p-1.5 transition-colors hover:bg-surface-2 disabled:opacity-50"
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                                resetId === user.id
+                                  ? "border-primary/40 bg-primary-soft text-primary"
+                                  : "border-border hover:bg-surface-2"
+                              }`}
                             >
-                              <KeyRound className="h-4 w-4" aria-hidden="true" />
+                              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                              Reset
                             </button>
                             <button
                               type="button"
@@ -641,17 +818,11 @@ export default function PengaturanPage() {
                               )}
                               {user.active ? "Nonaktifkan" : "Aktifkan"}
                             </button>
-                          </>
-                        ) : (
-                          <span className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-semibold">
-                            {ROLE_LABEL[user.role]}
-                            {!user.active && " · nonaktif"}
-                          </span>
-                        )}
-                      </div>
+                        </div>
+                      )}
                       {resetId === user.id && (
-                        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-background p-3">
-                          <label htmlFor={`reset-${user.id}`} className="text-xs font-medium">
+                        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary-soft/50 p-3">
+                          <label htmlFor={`reset-${user.id}`} className="w-full text-xs font-medium sm:w-auto">
                             Password sementara
                           </label>
                           <input
@@ -688,9 +859,15 @@ export default function PengaturanPage() {
             )}
 
             {isOwner && (
-              <form onSubmit={createStaff} className="mt-4 space-y-3 rounded-xl bg-background p-4" noValidate>
-                <p className="flex items-center gap-2 text-sm font-medium">
-                  <UserPlus className="h-4 w-4 text-primary" aria-hidden="true" />
+              <form
+                onSubmit={createStaff}
+                className="mt-5 space-y-3 rounded-2xl border border-dashed border-primary/40 bg-primary-soft/30 p-4"
+                noValidate
+              >
+                <p className="flex items-center gap-2 text-sm font-semibold">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                    <UserPlus className="h-4 w-4" aria-hidden="true" />
+                  </span>
                   Tambah karyawan
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -723,18 +900,12 @@ export default function PengaturanPage() {
                     <label htmlFor="staff-role" className="block text-xs font-medium">
                       Role
                     </label>
-                    <select
+                    <Select
                       id="staff-role"
                       value={staffForm.role}
-                      onChange={(event) => setStaffForm((prev) => ({ ...prev, role: event.target.value as StaffRole }))}
-                      className={inputClass}
-                    >
-                      {STAFF_ROLES.map((role) => (
-                        <option key={role} value={role}>
-                          {ROLE_LABEL[role]}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={(value) => setStaffForm((prev) => ({ ...prev, role: value as StaffRole }))}
+                      options={STAFF_ROLES.map((role) => ({ value: role, label: ROLE_LABEL[role] }))}
+                    />
                   </div>
                   <div className="space-y-1">
                     <label htmlFor="staff-password" className="block text-xs font-medium">
@@ -778,13 +949,11 @@ export default function PengaturanPage() {
               </form>
             )}
           </section>
+        </div>
         )}
-
-        {me && me.role !== "owner" && me.role !== "admin" && (
-          <p className="rounded-2xl border border-border bg-surface p-5 text-sm text-muted shadow-sm">
-            Pajak, service, dan akun karyawan diatur oleh owner. Kalau lupa password, minta owner mengatur ulang.
-          </p>
+        </div>
         )}
+        </div>
       </main>
     </div>
   );

@@ -12,6 +12,10 @@ export default defineConfig({
       // Default branch: no overrides, uses project defaults
       return {};
     }
+    // Long-lived local development branch (copy of production): never auto-expire it.
+    if (branch.name === "dev") {
+      return {};
+    }
     if (!branch.exists) {
       // New non-default branches: auto-expire
       // Run `neon checkout <name>` to create a new branch with these settings

@@ -331,9 +331,27 @@ export default function MejaPage() {
         </div>
       </header>
 
-      <main className="flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6 print:p-0">
-        <div className="space-y-3 print:hidden">
-          <form onSubmit={addTable} className="flex max-w-md gap-2">
+      <main className="flex-1 px-4 py-5 sm:px-6 sm:py-6 print:p-0">
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_24rem] print:block">
+        <section
+          aria-labelledby="add-table-title"
+          className="space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-sm sm:p-5 lg:col-start-1 lg:row-start-1 print:hidden"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+              <QrCode className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 id="add-table-title" className="font-semibold">
+                Tambah meja
+              </h2>
+              <p className="text-xs text-muted">
+                Customer scan QR untuk membuka menu meja tersebut. Kalau foto QR tersebar, klik &quot;QR baru&quot;
+                lalu cetak ulang.
+              </p>
+            </div>
+          </div>
+          <form onSubmit={addTable} className="flex gap-2">
             <label htmlFor="new-table" className="sr-only">
               Nama meja baru
             </label>
@@ -360,20 +378,16 @@ export default function MejaPage() {
           </form>
 
           {actionError && (
-            <p role="alert" className="max-w-md rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+            <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
               {actionError}
             </p>
           )}
+        </section>
 
-          <p className="text-xs text-muted">
-            Customer scan QR untuk membuka menu meja tersebut. Kalau foto QR tersebar, klik &quot;QR baru&quot;
-            lalu cetak ulang.
-          </p>
-        </div>
-
+        <aside className="order-last lg:sticky lg:top-24 lg:order-none lg:col-start-2 lg:row-span-2 lg:row-start-1 print:hidden">
         <section
           aria-labelledby="bank-title"
-          className="max-w-2xl space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-sm sm:p-5 print:hidden"
+          className="space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-sm sm:p-5"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -408,7 +422,7 @@ export default function MejaPage() {
           </div>
 
           <form onSubmit={saveBank} className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
               <div className="space-y-1.5">
                 <label htmlFor="bank-name" className="block text-sm font-medium">
                   Nama bank
@@ -497,16 +511,17 @@ export default function MejaPage() {
             </div>
           </form>
         </section>
+        </aside>
 
         {tables.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-surface p-10 text-center print:hidden">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-surface p-10 text-center lg:col-start-1 lg:row-start-2 print:hidden">
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-2">
               <QrCode className="h-6 w-6 text-muted" aria-hidden="true" />
             </span>
             <p className="text-sm text-muted">Belum ada meja. Tambahkan meja pertama di atas.</p>
           </div>
         ) : (
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4 print:grid-cols-2 print:gap-6">
+          <ul className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-4 lg:col-start-1 lg:row-start-2 print:grid-cols-2 print:gap-6">
             {tables.map((table) => {
               const hiddenInPrint =
                 printTarget === null || printTarget === "all" ? !table.active : printTarget !== table.id;
@@ -520,7 +535,18 @@ export default function MejaPage() {
                     table.active ? "" : "opacity-60 print:opacity-100"
                   } ${hiddenInPrint ? "print:hidden" : ""}`}
                 >
-                  <div className="flex flex-col items-center gap-3 bg-white px-5 pb-4 pt-5 text-black">
+                  <div className="relative flex flex-col items-center gap-3 bg-white px-5 pb-4 pt-5 text-black">
+                    <span
+                      className={`absolute right-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold print:hidden ${
+                        table.active ? "bg-emerald-100 text-emerald-700" : "bg-neutral-200 text-neutral-600"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${table.active ? "bg-emerald-600" : "bg-neutral-500"}`}
+                        aria-hidden="true"
+                      />
+                      {table.active ? "Aktif" : "Nonaktif"}
+                    </span>
                     {origin && (
                       <QRCodeSVG
                         value={qrUrl(table)}
@@ -561,17 +587,6 @@ export default function MejaPage() {
                       >
                         <Check className="h-4 w-4" aria-hidden="true" />
                       </button>
-                      <span
-                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          table.active ? "bg-primary-soft text-primary" : "bg-surface-2 text-muted"
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${table.active ? "bg-primary" : "bg-muted"}`}
-                          aria-hidden="true"
-                        />
-                        {table.active ? "Aktif" : "Nonaktif"}
-                      </span>
                     </form>
 
                     <div className="grid grid-cols-2 gap-2 text-xs font-medium">
@@ -628,6 +643,7 @@ export default function MejaPage() {
             })}
           </ul>
         )}
+        </div>
       </main>
     </div>
   );

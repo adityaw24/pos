@@ -40,22 +40,88 @@ async function sendResetEmail(to: string, name: string, link: string) {
     console.warn("password reset requested but SMTP is not configured");
     return;
   }
+  const safeName = escapeHtml(name);
+  const safeLink = escapeHtml(link);
+  const font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  const html = `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>Atur ulang password</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f6f8;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f4f6f8;">Link atur ulang password POS Kasir kamu, berlaku 1 jam.&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4f6f8;">
+<tr><td align="center" style="padding:32px 16px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;">
+  <tr><td style="padding:0 4px 16px;font-family:${font};">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+      <td style="width:36px;height:36px;background:#059669;border-radius:10px;text-align:center;vertical-align:middle;font-family:${font};font-size:18px;font-weight:700;color:#ffffff;">P</td>
+      <td style="padding-left:10px;font-family:${font};font-size:16px;font-weight:700;color:#0f172a;">POS Kasir</td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+      <tr><td style="height:6px;background:#059669;background-image:linear-gradient(90deg,#059669,#10b981,#34d399);font-size:0;line-height:0;">&nbsp;</td></tr>
+      <tr><td style="padding:32px 32px 8px;font-family:${font};">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td style="width:52px;height:52px;background:#d1fae5;border-radius:26px;text-align:center;vertical-align:middle;font-size:24px;line-height:52px;">&#128273;</td>
+        </tr></table>
+        <h1 style="margin:20px 0 8px;font-family:${font};font-size:22px;line-height:1.3;font-weight:700;color:#0f172a;">Atur ulang password</h1>
+        <p style="margin:0 0 16px;font-family:${font};font-size:15px;line-height:1.6;color:#334155;">Halo <strong style="color:#0f172a;">${safeName}</strong>,</p>
+        <p style="margin:0 0 24px;font-family:${font};font-size:15px;line-height:1.6;color:#334155;">Kami menerima permintaan untuk mengatur ulang password akun POS Kasir kamu. Klik tombol di bawah untuk membuat password baru.</p>
+      </td></tr>
+      <tr><td align="center" style="padding:0 32px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td align="center" bgcolor="#059669" style="border-radius:12px;background:#059669;">
+            <a href="${safeLink}" target="_blank" style="display:inline-block;padding:14px 32px;font-family:${font};font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:12px;">Buat password baru &rarr;</a>
+          </td>
+        </tr></table>
+        <p style="margin:14px 0 0;font-family:${font};font-size:13px;color:#64748b;">&#9201;&#65039; Link berlaku <strong style="color:#0f172a;">1 jam</strong> dan hanya bisa dipakai sekali.</p>
+      </td></tr>
+      <tr><td style="padding:28px 32px 0;font-family:${font};">
+        <p style="margin:0 0 8px;font-family:${font};font-size:13px;color:#64748b;">Tombol tidak bisa diklik? Salin link ini ke browser:</p>
+        <div style="padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;color:#047857;word-break:break-all;"><a href="${safeLink}" target="_blank" style="color:#047857;text-decoration:none;">${safeLink}</a></div>
+      </td></tr>
+      <tr><td style="padding:24px 32px 32px;font-family:${font};">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td style="padding:14px 16px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;font-family:${font};font-size:13px;line-height:1.6;color:#92400e;">
+            <strong>Bukan kamu yang meminta?</strong> Abaikan email ini. Password kamu tidak berubah, dan jangan teruskan link ini ke siapa pun.
+          </td>
+        </tr></table>
+      </td></tr>
+    </table>
+  </td></tr>
+  <tr><td align="center" style="padding:20px 16px 0;font-family:${font};font-size:12px;line-height:1.6;color:#94a3b8;">
+    Email otomatis dari POS Kasir. Mohon tidak membalas email ini.
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
   await mailer.sendMail({
     from: mailFrom,
     to,
-    subject: "Atur ulang password POS Kasir",
+    subject: "🔑 Atur ulang password POS Kasir",
     text: [
       `Halo ${name},`,
       "",
-      "Ada permintaan untuk mengatur ulang password akun POS Kasir kamu. Buka link ini dalam 1 jam:",
+      "Kami menerima permintaan untuk mengatur ulang password akun POS Kasir kamu.",
+      "Buka link berikut untuk membuat password baru:",
+      "",
       link,
       "",
-      "Kalau kamu tidak memintanya, abaikan email ini. Password kamu tidak berubah.",
+      "Link berlaku 1 jam dan hanya bisa dipakai sekali.",
+      "",
+      "Bukan kamu yang meminta? Abaikan email ini. Password kamu tidak berubah, dan jangan teruskan link ini ke siapa pun.",
+      "",
+      "— POS Kasir (email otomatis, mohon tidak membalas)",
     ].join("\n"),
-    html: `<p>Halo ${escapeHtml(name)},</p>
-<p>Ada permintaan untuk mengatur ulang password akun POS Kasir kamu. Link ini berlaku 1 jam.</p>
-<p><a href="${escapeHtml(link)}">Atur ulang password</a></p>
-<p>Kalau kamu tidak memintanya, abaikan email ini. Password kamu tidak berubah.</p>`,
+    html,
   });
 }
 
