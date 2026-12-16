@@ -4,7 +4,7 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { auth, requireAuth, type AppEnv, type Role } from "./auth";
-import { catalog } from "./routes/catalog";
+import { catalog, setCatalogPublisher } from "./routes/catalog";
 import { createOrderRoutes } from "./routes/orders";
 
 const appOrigin = process.env.APP_ORIGIN;
@@ -67,6 +67,7 @@ app.get("/api/me", requireAuth(), async (c) => {
   });
 });
 
+setCatalogPublisher(publishToOutlet);
 app.route("/api", catalog);
 app.route("/api", createOrderRoutes(publishToOutlet));
 

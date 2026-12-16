@@ -72,6 +72,14 @@ async function categoryBelongsToOutlet(categoryId: string, outletId: string): Pr
   return rows.length > 0;
 }
 
+type Publish = (outletId: string, event: { type: string; [key: string]: unknown }) => void;
+
+let publish: Publish = () => {};
+
+export function setCatalogPublisher(fn: Publish) {
+  publish = fn;
+}
+
 export const catalog = new Hono<AppEnv>();
 
 const staff = requireAuth();
@@ -96,6 +104,7 @@ catalog.post("/categories", managers, async (c) => {
     .insert(categories)
     .values({ ...parsed.data, outletId })
     .returning();
+  publish(outletId, { type: "category.updated", categoryId: row.id });
   return c.json(row, 201);
 });
 
@@ -114,6 +123,7 @@ catalog.patch("/categories/:id", managers, async (c) => {
     .where(and(eq(categories.id, id.data), eq(categories.outletId, outletId)))
     .returning();
   if (!row) return c.json({ error: "Not found" }, 404);
+  publish(outletId, { type: "category.updated", categoryId: row.id });
   return c.json(row);
 });
 
@@ -155,6 +165,7 @@ catalog.post("/products", managers, async (c) => {
       .insert(products)
       .values({ ...parsed.data, outletId })
       .returning();
+    publish(outletId, { type: "product.updated", productId: row.id });
     return c.json(await withImageUrl(row), 201);
   } catch (err) {
     if (isUniqueViolation(err)) return c.json({ error: "SKU or barcode already used" }, 409);
@@ -183,6 +194,7 @@ catalog.patch("/products/:id", managers, async (c) => {
       .where(and(eq(products.id, id.data), eq(products.outletId, outletId)))
       .returning();
     if (!row) return c.json({ error: "Not found" }, 404);
+    publish(outletId, { type: "product.updated", productId: row.id });
     return c.json(await withImageUrl(row));
   } catch (err) {
     if (isUniqueViolation(err)) return c.json({ error: "SKU or barcode already used" }, 409);
@@ -241,6 +253,7 @@ catalog.post(
       });
     }
 
+    publish(outletId, { type: "product.updated", productId: row.id });
     return c.json(await withImageUrl(row));
   },
 );
@@ -265,5 +278,6 @@ catalog.delete("/products/:id/image", managers, async (c) => {
     });
   }
 
+  publish(outletId, { type: "product.updated", productId: row.id });
   return c.json(await withImageUrl(row));
 });

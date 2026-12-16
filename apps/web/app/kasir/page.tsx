@@ -108,7 +108,8 @@ export default function KasirPage() {
     enabled: me !== null,
     onEvent: (event) => {
       if (event.type === "connected") setRealtime(true);
-      if (event.type === "order.paid") loadProducts();
+      if (event.type === "order.paid" || event.type === "product.updated") loadProducts();
+      if (event.type === "category.updated") loadAll();
     },
     onReconnect: loadAll,
   });
