@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Check, Clock, LoaderCircle, LogOut, Undo2, Utensils } from "lucide-react";
+import { ArrowLeft, Check, Clock, LoaderCircle, LogOut, Settings, Undo2, Utensils } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -213,6 +213,14 @@ export default function DapurPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <ThemeToggle />
+          <Link
+            href="/pengaturan"
+            aria-label="Pengaturan"
+            title="Pengaturan"
+            className="inline-flex items-center rounded-xl border border-border bg-surface px-3 py-2 transition-colors hover:bg-surface-2"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+          </Link>
           <button
             type="button"
             onClick={handleLogout}

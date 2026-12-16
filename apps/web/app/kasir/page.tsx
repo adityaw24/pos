@@ -178,13 +178,18 @@ export default function KasirPage() {
   }, [handleAuthError]);
 
   const loadAll = useCallback(() => {
-    Promise.all([
-      api<Me>("/api/me"),
-      api<Category[]>("/api/categories"),
-      api<Product[]>("/api/products"),
-      api<ShiftState>("/api/shifts/current"),
-    ])
-      .then(([meData, categoryData, productData, shiftData]) => {
+    api<Me>("/api/me")
+      .then(async (meData) => {
+        // Kitchen accounts can't use shifts or checkout (the API answers 403), so send them to their screen.
+        if (meData.role === "kitchen") {
+          router.replace("/dapur");
+          return;
+        }
+        const [categoryData, productData, shiftData] = await Promise.all([
+          api<Category[]>("/api/categories"),
+          api<Product[]>("/api/products"),
+          api<ShiftState>("/api/shifts/current"),
+        ]);
         setMe(meData);
         setCategories(categoryData);
         setProducts(productData);
@@ -193,7 +198,7 @@ export default function KasirPage() {
       .catch((err: unknown) => {
         if (!handleAuthError(err)) setLoadError("Gagal memuat data kasir.");
       });
-  }, [handleAuthError]);
+  }, [handleAuthError, router]);
 
   const loadQueue = useCallback(() => {
     api<{ orders: QueueOrder[] }>("/api/orders/queue")
