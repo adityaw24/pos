@@ -7,10 +7,28 @@ import { z } from "zod";
 import { requireAuth, type AppEnv } from "../auth";
 import { clientIp, rateLimit } from "../rate-limit";
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_URL_TTL_SECONDS = 12 * 60 * 60;
 
-const files = new Files({ adapter: neon({ bucket: "uploads" }) });
+export const files = new Files({ adapter: neon({ bucket: "uploads" }) });
+
+// The outlet account customers transfer to manually. All three fields are set together, or all cleared.
+const bankInput = z
+  .object({
+    bankName: z.string().trim().min(2).max(40).nullable(),
+    bankAccountNumber: z
+      .string()
+      .trim()
+      .regex(/^[0-9]{5,20}$/)
+      .nullable(),
+    bankAccountHolder: z.string().trim().min(2).max(80).nullable(),
+  })
+  .refine(
+    (v) =>
+      [v.bankName, v.bankAccountNumber, v.bankAccountHolder].every((field) => field === null) ||
+      [v.bankName, v.bankAccountNumber, v.bankAccountHolder].every((field) => field !== null),
+    { message: "Fill in all bank fields, or clear all of them", path: ["bankName"] },
+  );
 
 const categoryInput = z.object({
   name: z.string().trim().min(1).max(80),
@@ -39,7 +57,7 @@ async function withImageUrl<T extends { imageKey: string | null }>(row: T) {
 }
 
 // Trust file bytes, not the client-supplied MIME type. SVG is deliberately not allowed (can carry scripts).
-function detectImageType(bytes: Uint8Array): { ext: string; mime: string } | null {
+export function detectImageType(bytes: Uint8Array): { ext: string; mime: string } | null {
   const ascii = (start: number, end: number) => String.fromCharCode(...bytes.subarray(start, end));
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return { ext: "jpg", mime: "image/jpeg" };
@@ -283,6 +301,33 @@ catalog.delete("/products/:id/image", managers, async (c) => {
   return c.json(await withImageUrl(row));
 });
 
+const bankColumns = {
+  bankName: outlets.bankName,
+  bankAccountNumber: outlets.bankAccountNumber,
+  bankAccountHolder: outlets.bankAccountHolder,
+};
+
+catalog.get("/outlet/bank", managers, async (c) => {
+  const { outletId } = c.get("user");
+  const [row] = await db.select(bankColumns).from(outlets).where(eq(outlets.id, outletId)).limit(1);
+  if (!row) return c.json({ error: "Not found" }, 404);
+  return c.json(row);
+});
+
+catalog.patch("/outlet/bank", managers, async (c) => {
+  const parsed = bankInput.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json(invalid(parsed.error), 400);
+
+  const { outletId } = c.get("user");
+  const [row] = await db
+    .update(outlets)
+    .set(parsed.data)
+    .where(eq(outlets.id, outletId))
+    .returning(bankColumns);
+  if (!row) return c.json({ error: "Not found" }, 404);
+  return c.json(row);
+});
+
 const qrTokenParam = z.string().regex(/^[A-Za-z0-9_-]{24}$/);
 
 // Public, no login: the menu a customer sees after scanning a table QR.
@@ -303,6 +348,7 @@ catalog.get(
         taxRateBps: outlets.taxRateBps,
         serviceChargeBps: outlets.serviceChargeBps,
         payFirst: outlets.payFirst,
+        ...bankColumns,
       })
       .from(diningTables)
       .innerJoin(outlets, eq(outlets.id, diningTables.outletId))
@@ -345,6 +391,15 @@ catalog.get(
         serviceChargeBps: table.serviceChargeBps,
         payFirst: table.payFirst,
       },
+      // Shown to customers on purpose: it's where they send a manual transfer. null hides that option.
+      bankTransfer:
+        table.bankName && table.bankAccountNumber && table.bankAccountHolder
+          ? {
+              bankName: table.bankName,
+              accountNumber: table.bankAccountNumber,
+              accountHolder: table.bankAccountHolder,
+            }
+          : null,
       table: { name: table.name },
       categories: categoryRows.filter((category) => menu.some((p) => p.categoryId === category.id)),
       products: menu,

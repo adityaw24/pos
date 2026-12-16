@@ -1,11 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { and, db, desc, eq, gte, orders, payments } from "@pos/db";
+import { and, db, desc, eq, gte, orders, outlets, payments } from "@pos/db";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { Xendit, XenditSdkError } from "xendit-node";
 import type { PaymentMethodParameters } from "xendit-node/payment_request/models";
 import { z } from "zod";
-import type { AppEnv } from "../auth";
+import { requireAuth, type AppEnv } from "../auth";
 import { clientIp, rateLimit } from "../rate-limit";
+import { detectImageType, files, MAX_IMAGE_BYTES } from "./catalog";
 
 const QR_TTL_MS = 15 * 60 * 1000;
 const VA_TTL_MS = 60 * 60 * 1000;
@@ -59,6 +61,7 @@ async function findTableOrder(orderId: string) {
   const [order] = await db
     .select({
       id: orders.id,
+      outletId: orders.outletId,
       invoiceNo: orders.invoiceNo,
       total: orders.total,
       customerName: orders.customerName,
@@ -239,6 +242,221 @@ paymentRoutes.get(
       .limit(5);
 
     return c.json({ paymentStatus: order.paymentStatus, payments: rows.map(publicPayment) });
+  },
+);
+
+class ManualTransferError extends Error {
+  readonly status: 404 | 409;
+
+  constructor(status: 404 | 409, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Customer sends a screenshot of their transfer to the outlet's account; a cashier checks the bank
+// mutation and confirms. Uploading again replaces the proof of the still-pending payment.
+paymentRoutes.post(
+  "/public/orders/:id/transfer-proof",
+  rateLimit({ windowMs: 60_000, max: 10, key: clientIp }),
+  // multipart overhead on top of the 5 MB file
+  bodyLimit({
+    maxSize: MAX_IMAGE_BYTES + 64 * 1024,
+    onError: (c) => c.json({ error: "Image too large (max 5 MB)" }, 413),
+  }),
+  async (c) => {
+    const id = idParam.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Not found" }, 404);
+
+    const order = await findTableOrder(id.data);
+    if (!order) return c.json({ error: "Not found" }, 404);
+    if (order.paymentStatus === "paid") return c.json({ error: "Order already paid" }, 409);
+    if (order.status === "cancelled") return c.json({ error: "Order cancelled" }, 409);
+    if (order.total <= 0) return c.json({ error: "Nothing to pay" }, 400);
+
+    const [outlet] = await db
+      .select({
+        bankName: outlets.bankName,
+        bankAccountNumber: outlets.bankAccountNumber,
+        bankAccountHolder: outlets.bankAccountHolder,
+      })
+      .from(outlets)
+      .where(eq(outlets.id, order.outletId));
+    if (!outlet?.bankName || !outlet.bankAccountNumber || !outlet.bankAccountHolder) {
+      return c.json({ error: "Manual transfer is not available" }, 409);
+    }
+
+    const body = await c.req.parseBody().catch(() => null);
+    const file = body?.["file"];
+    if (!(file instanceof File) || file.size === 0) {
+      return c.json({ error: "Field 'file' with an image is required" }, 400);
+    }
+    if (file.size > MAX_IMAGE_BYTES) return c.json({ error: "Image too large (max 5 MB)" }, 413);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const type = detectImageType(bytes);
+    if (!type) return c.json({ error: "Only JPEG, PNG or WebP images are allowed" }, 415);
+
+    const key = `transfer-proofs/${order.outletId}/${order.id}/${crypto.randomUUID()}.${type.ext}`;
+    await files.upload(key, bytes, { contentType: type.mime });
+
+    let result;
+    try {
+      result = await db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select({ status: orders.status, paymentStatus: orders.paymentStatus, total: orders.total })
+          .from(orders)
+          .where(eq(orders.id, order.id))
+          .for("update");
+        if (!locked) throw new ManualTransferError(404, "Not found");
+        if (locked.paymentStatus === "paid") throw new ManualTransferError(409, "Order already paid");
+        if (locked.status === "cancelled") throw new ManualTransferError(409, "Order cancelled");
+
+        const [existing] = await tx
+          .select({ id: payments.id, proofKey: payments.proofKey })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.orderId, order.id),
+              eq(payments.method, "manual_transfer"),
+              eq(payments.status, "pending"),
+            ),
+          )
+          .for("update");
+
+        if (existing) {
+          const [row] = await tx
+            .update(payments)
+            .set({ proofKey: key, amount: locked.total })
+            .where(eq(payments.id, existing.id))
+            .returning(paymentColumns);
+          return { row, oldKey: existing.proofKey };
+        }
+        const [row] = await tx
+          .insert(payments)
+          .values({
+            orderId: order.id,
+            method: "manual_transfer",
+            status: "pending",
+            amount: locked.total,
+            proofKey: key,
+          })
+          .returning(paymentColumns);
+        return { row, oldKey: null };
+      });
+    } catch (err) {
+      await files.delete(key).catch(() => null);
+      if (err instanceof ManualTransferError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+
+    if (result.oldKey) {
+      await files.delete(result.oldKey).catch((err: unknown) => {
+        console.error("failed to delete replaced transfer proof", err);
+      });
+    }
+    publish(order.outletId, { type: "payment.proof", orderId: order.id, invoiceNo: order.invoiceNo });
+    return c.json({ payment: publicPayment(result.row) }, 201);
+  },
+);
+
+// Cashier checked the bank mutation: the money is there (confirm) or it isn't (reject).
+paymentRoutes.post(
+  "/payments/:id/confirm",
+  requireAuth("owner", "admin", "cashier"),
+  async (c) => {
+    const id = idParam.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Not found" }, 404);
+    const user = c.get("user");
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [payment] = await tx
+          .select({ id: payments.id, orderId: payments.orderId, status: payments.status })
+          .from(payments)
+          .where(and(eq(payments.id, id.data), eq(payments.method, "manual_transfer")))
+          .for("update");
+        if (!payment) throw new ManualTransferError(404, "Not found");
+
+        const [order] = await tx
+          .select({
+            id: orders.id,
+            invoiceNo: orders.invoiceNo,
+            total: orders.total,
+            status: orders.status,
+            paymentStatus: orders.paymentStatus,
+          })
+          .from(orders)
+          .where(and(eq(orders.id, payment.orderId), eq(orders.outletId, user.outletId)))
+          .for("update");
+        if (!order) throw new ManualTransferError(404, "Not found");
+        if (payment.status !== "pending") throw new ManualTransferError(409, "Payment already handled");
+        if (order.status === "cancelled") throw new ManualTransferError(409, "Order cancelled");
+        if (order.paymentStatus === "paid") throw new ManualTransferError(409, "Order already paid");
+
+        const paidAt = new Date();
+        await tx
+          .update(payments)
+          .set({ status: "settled", paidAt, receivedBy: user.id, amount: order.total })
+          .where(eq(payments.id, payment.id));
+        await tx
+          .update(orders)
+          .set({ paymentStatus: "paid", paidAt, cashierId: user.id })
+          .where(eq(orders.id, order.id));
+        return order;
+      });
+
+      publish(user.outletId, {
+        type: "order.paid",
+        orderId: result.id,
+        invoiceNo: result.invoiceNo,
+        total: result.total,
+        method: "manual_transfer",
+        source: "table_qr",
+      });
+      return c.json({ order: { id: result.id, invoiceNo: result.invoiceNo, paymentStatus: "paid" } });
+    } catch (err) {
+      if (err instanceof ManualTransferError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  },
+);
+
+paymentRoutes.post(
+  "/payments/:id/reject",
+  requireAuth("owner", "admin", "cashier"),
+  async (c) => {
+    const id = idParam.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Not found" }, 404);
+    const user = c.get("user");
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ id: payments.id, status: payments.status, orderId: orders.id, invoiceNo: orders.invoiceNo })
+          .from(payments)
+          .innerJoin(orders, eq(orders.id, payments.orderId))
+          .where(
+            and(
+              eq(payments.id, id.data),
+              eq(payments.method, "manual_transfer"),
+              eq(orders.outletId, user.outletId),
+            ),
+          )
+          .for("update");
+        if (!row) throw new ManualTransferError(404, "Not found");
+        if (row.status !== "pending") throw new ManualTransferError(409, "Payment already handled");
+
+        // The proof stays in storage as a record of what was rejected.
+        await tx.update(payments).set({ status: "failed" }).where(eq(payments.id, row.id));
+        return row;
+      });
+
+      publish(user.outletId, { type: "payment.rejected", orderId: result.orderId, invoiceNo: result.invoiceNo });
+      return c.json({ payment: { id: result.id, status: "failed" } });
+    } catch (err) {
+      if (err instanceof ManualTransferError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
   },
 );
 

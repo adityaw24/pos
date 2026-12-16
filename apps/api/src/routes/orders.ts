@@ -19,6 +19,9 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { requireAuth, type AppEnv } from "../auth";
 import { clientIp, rateLimit } from "../rate-limit";
+import { files } from "./catalog";
+
+const PROOF_URL_TTL_SECONDS = 15 * 60;
 
 type Publish = (outletId: string, event: { type: string; [key: string]: unknown }) => void;
 
@@ -313,15 +316,40 @@ export function createOrderRoutes(publish: Publish) {
       .orderBy(asc(orders.createdAt));
 
     const open = rows.filter((order) => order.status !== "cancelled");
-    const items = await Promise.all(
-      open.map((order) =>
-        db
-          .select({ name: orderItems.productName, qty: orderItems.qty, lineTotal: orderItems.lineTotal })
-          .from(orderItems)
-          .where(eq(orderItems.orderId, order.id)),
+    const [items, proofs] = await Promise.all([
+      Promise.all(
+        open.map((order) =>
+          db
+            .select({ name: orderItems.productName, qty: orderItems.qty, lineTotal: orderItems.lineTotal })
+            .from(orderItems)
+            .where(eq(orderItems.orderId, order.id)),
+        ),
       ),
-    );
-    return c.json({ orders: open.map((order, i) => ({ ...order, items: items[i] })) });
+      // A manual transfer proof waiting for the cashier to check the bank mutation, with a short-lived link.
+      Promise.all(
+        open.map(async (order) => {
+          const [proof] = await db
+            .select({ id: payments.id, proofKey: payments.proofKey })
+            .from(payments)
+            .where(
+              and(
+                eq(payments.orderId, order.id),
+                eq(payments.method, "manual_transfer"),
+                eq(payments.status, "pending"),
+              ),
+            )
+            .limit(1);
+          if (!proof?.proofKey) return null;
+          return {
+            paymentId: proof.id,
+            proofUrl: await files.url(proof.proofKey, { expiresIn: PROOF_URL_TTL_SECONDS }),
+          };
+        }),
+      ),
+    ]);
+    return c.json({
+      orders: open.map((order, i) => ({ ...order, items: items[i], transferProof: proofs[i] })),
+    });
   });
 
   // Cash for an order placed earlier (table QR). Stock was already taken when it was ordered.

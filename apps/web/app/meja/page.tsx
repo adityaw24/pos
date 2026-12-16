@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Landmark,
   LoaderCircle,
   Plus,
   Power,
@@ -34,6 +35,20 @@ type DiningTable = {
 // "all" prints every active table; a table id prints only that card.
 type PrintTarget = string;
 
+type BankAccount = {
+  bankName: string | null;
+  bankAccountNumber: string | null;
+  bankAccountHolder: string | null;
+};
+
+type BankForm = { bankName: string; bankAccountNumber: string; bankAccountHolder: string };
+
+const toBankForm = (bank: BankAccount): BankForm => ({
+  bankName: bank.bankName ?? "",
+  bankAccountNumber: bank.bankAccountNumber ?? "",
+  bankAccountHolder: bank.bankAccountHolder ?? "",
+});
+
 const inputClass =
   "w-full rounded-xl border border-border bg-background px-3 py-2.5 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20";
 
@@ -60,6 +75,15 @@ export default function MejaPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [printTarget, setPrintTarget] = useState<PrintTarget | null>(null);
+  const [bank, setBank] = useState<BankAccount | null>(null);
+  const [bankForm, setBankForm] = useState<BankForm>({
+    bankName: "",
+    bankAccountNumber: "",
+    bankAccountHolder: "",
+  });
+  const [bankBusy, setBankBusy] = useState(false);
+  const [bankError, setBankError] = useState<string | null>(null);
+  const [bankSaved, setBankSaved] = useState(false);
 
   const handleAuthError = useCallback(
     (err: unknown) => {
@@ -76,9 +100,15 @@ export default function MejaPage() {
     api<Me>("/api/me")
       .then(async (meData) => {
         const isManager = meData.role === "owner" || meData.role === "admin";
-        const tableData = isManager ? await api<DiningTable[]>("/api/tables") : [];
+        const [tableData, bankData] = isManager
+          ? await Promise.all([api<DiningTable[]>("/api/tables"), api<BankAccount>("/api/outlet/bank")])
+          : [[], null];
         setOrigin(window.location.origin);
         setTables(sortTables(tableData));
+        if (bankData) {
+          setBank(bankData);
+          setBankForm(toBankForm(bankData));
+        }
         setMe(meData);
       })
       .catch((err: unknown) => {
@@ -173,6 +203,50 @@ export default function MejaPage() {
     } catch {
       setActionError("Gagal menyalin link. Izinkan akses clipboard di browser.");
     }
+  }
+
+  async function submitBank(payload: BankAccount) {
+    setBankBusy(true);
+    setBankError(null);
+    setBankSaved(false);
+    try {
+      const saved = await api<BankAccount>("/api/outlet/bank", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setBank(saved);
+      setBankForm(toBankForm(saved));
+      setBankSaved(true);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 400) {
+        setBankError("Isi semua data: nama bank, nomor rekening 5–20 digit angka, dan nama pemilik.");
+      } else if (err instanceof ApiError && err.status === 403) {
+        setBankError("Akun ini tidak punya akses mengubah rekening.");
+      } else {
+        setBankError("Gagal menyimpan rekening. Coba lagi.");
+      }
+    } finally {
+      setBankBusy(false);
+    }
+  }
+
+  function saveBank(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = bankForm.bankName.trim();
+    const number = bankForm.bankAccountNumber.trim();
+    const holder = bankForm.bankAccountHolder.trim();
+    if (!name || !number || !holder) {
+      setBankError("Isi semua data rekening, atau pakai tombol Hapus rekening untuk mematikan transfer manual.");
+      return;
+    }
+    void submitBank({ bankName: name, bankAccountNumber: number, bankAccountHolder: holder });
+  }
+
+  function clearBank() {
+    const ok = window.confirm("Hapus rekening? Customer tidak bisa memilih transfer manual lagi.");
+    if (!ok) return;
+    void submitBank({ bankName: null, bankAccountNumber: null, bankAccountHolder: null });
   }
 
   if (loadError) {
@@ -296,6 +370,133 @@ export default function MejaPage() {
             lalu cetak ulang.
           </p>
         </div>
+
+        <section
+          aria-labelledby="bank-title"
+          className="max-w-2xl space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-sm sm:p-5 print:hidden"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                <Landmark className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 id="bank-title" className="font-semibold">
+                  Transfer manual
+                </h2>
+                <p className="text-xs text-muted">
+                  Customer transfer ke rekening ini lalu upload bukti. Kasir mengecek mutasi sebelum konfirmasi.
+                </p>
+              </div>
+            </div>
+            {(() => {
+              const enabled = Boolean(bank?.bankName && bank.bankAccountNumber && bank.bankAccountHolder);
+              return (
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                    enabled ? "bg-primary-soft text-primary" : "bg-surface-2 text-muted"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${enabled ? "bg-primary" : "bg-muted"}`}
+                    aria-hidden="true"
+                  />
+                  {enabled ? "Aktif" : "Nonaktif"}
+                </span>
+              );
+            })()}
+          </div>
+
+          <form onSubmit={saveBank} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="bank-name" className="block text-sm font-medium">
+                  Nama bank
+                </label>
+                <input
+                  id="bank-name"
+                  value={bankForm.bankName}
+                  onChange={(e) => setBankForm((prev) => ({ ...prev, bankName: e.target.value }))}
+                  maxLength={40}
+                  placeholder="mis. BCA"
+                  className={inputClass}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="bank-number" className="block text-sm font-medium">
+                  Nomor rekening
+                </label>
+                <input
+                  id="bank-number"
+                  inputMode="numeric"
+                  value={bankForm.bankAccountNumber}
+                  onChange={(e) =>
+                    setBankForm((prev) => ({
+                      ...prev,
+                      bankAccountNumber: e.target.value.replace(/\D/g, "").slice(0, 20),
+                    }))
+                  }
+                  placeholder="Hanya angka"
+                  className={`${inputClass} font-mono`}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="bank-holder" className="block text-sm font-medium">
+                Nama pemilik rekening
+              </label>
+              <input
+                id="bank-holder"
+                value={bankForm.bankAccountHolder}
+                onChange={(e) => setBankForm((prev) => ({ ...prev, bankAccountHolder: e.target.value }))}
+                maxLength={80}
+                placeholder="Sesuai buku tabungan"
+                className={inputClass}
+              />
+            </div>
+
+            <p className="rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
+              Rekening ini tampil ke siapa pun yang membuka link QR meja. Pakai rekening usaha, bukan rekening
+              pribadi.
+            </p>
+
+            {bankError && (
+              <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                {bankError}
+              </p>
+            )}
+            {bankSaved && !bankError && (
+              <p role="status" className="text-sm font-medium text-primary">
+                Rekening tersimpan.
+              </p>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={bankBusy}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-40"
+              >
+                {bankBusy ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                )}
+                Simpan rekening
+              </button>
+              {bank?.bankName && (
+                <button
+                  type="button"
+                  onClick={clearBank}
+                  disabled={bankBusy}
+                  className="rounded-xl border border-border px-4 py-2.5 text-sm font-medium text-muted transition-colors hover:border-danger/40 hover:bg-danger-soft hover:text-danger disabled:opacity-40"
+                >
+                  Hapus rekening
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
 
         {tables.length === 0 ? (
           <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border bg-surface p-10 text-center print:hidden">
