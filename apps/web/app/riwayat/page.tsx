@@ -15,6 +15,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, use, useCallback, useEffect, useRef, useState } from "react";
 import { browser } from "react-dom";
+import { DatePicker } from "@/components/date-picker";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
 
@@ -308,14 +309,7 @@ function RiwayatContent() {
           </label>
           <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
             <CalendarDays className="h-4 w-4 text-muted" aria-hidden="true" />
-            <input
-              id="date"
-              type="date"
-              value={date}
-              max={todayWib()}
-              onChange={(event) => changeDate(event.target.value)}
-              className="bg-transparent py-2 text-sm font-medium outline-none"
-            />
+            <DatePicker id="date" value={date} max={todayWib()} onChange={changeDate} className="py-2" />
           </div>
           {date !== todayWib() && (
             <button
