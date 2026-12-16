@@ -20,12 +20,25 @@ The demo account is shared by all visitors and is locked down: cashier role only
 - Realtime sync between screens: stock, prices and catalog changes update without refresh
 - Light, dark and system theme without a flash on load
 
-**Phase 2 — planned**
+**Phase 2 — ordering from the table (done)**
 
-- Customer ordering from the table via QR code
-- Cash (pay at cashier) or QRIS (payment gateway sandbox)
-- Cashier order queue, kitchen display, live order status for customers
+- Table management with printable QR codes; regenerating a QR invalidates the old one, deactivating a table disables its menu
+- Public mobile menu per table (no login): cart, customer name and note, sold-out badges
+- Orders go to the kitchen immediately; payment runs in parallel and can happen at any time
+- Payment methods:
+  - cash at the cashier
+  - QRIS and virtual account via Xendit (test mode), with a downloadable QR image
+  - e-wallet / card via Xendit hosted checkout, opened in a new tab
+  - manual bank transfer: the customer uploads proof, the cashier confirms or rejects it
+- Cashier queue for unpaid table orders: take cash payment, confirm transfer proofs, cancel with reason (stock is returned)
+- Kitchen display: preparing → ready → served, with paid/unpaid badges
+- Live order status on the customer's phone (kitchen progress, paid, cancelled, rejected proof) and a digital receipt saved as PNG
+- "My orders" list on the customer's phone, restored after a refresh
+
+**Planned**
+
 - Sales reports
+- One bill for a whole table
 
 ## Architecture
 
@@ -33,14 +46,17 @@ The demo account is shared by all visitors and is locked down: cashier role only
 pos.wisnuaditya.id      ──▶ Vercel   : Next.js (frontend only)
 api.pos.wisnuaditya.id  ──▶ Railway  : Hono on Bun + WebSocket
                               ├─▶ Neon Postgres (Singapore)
-                              └─▶ Neon Object Storage (bucket "uploads")
+                              ├─▶ Neon Object Storage (bucket "uploads")
+                              └─▶ Xendit (QRIS, VA, hosted checkout) ──webhook──▶ API
 ```
 
 | Layer | Tech |
 |---|---|
 | Runtime / monorepo | Bun workspaces |
 | Frontend | Next.js 16, React 19, Tailwind CSS 4, lucide-react |
-| API | Hono, Bun native WebSocket (pub/sub per outlet) |
+| API | Hono, Bun native WebSocket (pub/sub per outlet and per customer order) |
+| Payments | Xendit (`xendit-node`): Payment Request API and Invoice API |
+| QR codes | qrcode.react (generated in the browser) |
 | Auth | Better Auth (cookie sessions) |
 | Database | Neon Postgres, Drizzle ORM + drizzle-kit migrations |
 | Storage | Neon Object Storage via Files SDK |
@@ -48,7 +64,7 @@ api.pos.wisnuaditya.id  ──▶ Railway  : Hono on Bun + WebSocket
 
 ```
 apps/
-  web/        Next.js app (login, /kasir, /kelola, /riwayat)
+  web/        Next.js app (login, /kasir, /kelola, /riwayat, /meja, /dapur, public menu /m/[token])
   api/        Hono API, auth, WebSocket, seed scripts
 packages/
   db/         Drizzle schema, client, migrations
@@ -68,6 +84,11 @@ All business logic lives in the API. The frontend never talks to the database.
 - **WebSocket security.** The upgrade checks the `Origin` header (prevents cross-site WebSocket hijacking) and the session; each client only joins its own outlet channel.
 - **Safe image uploads.** File type is detected from magic bytes, not the file name (SVG is rejected), size is limited to 5 MB, and the bucket is private with short-lived presigned URLs.
 - **Cookies across subdomains.** Web and API share the parent domain `pos.wisnuaditya.id`, so the session cookie is `HttpOnly`, `Secure`, `SameSite=Lax`.
+- **Payments are only settled by verified webhooks.** The browser never marks an order paid. Webhooks must carry the Xendit callback token, the amount and currency must match the stored payment, and only `pending` payments can change, so retried webhooks are harmless. A late payment for a cancelled or already-paid order is recorded and logged for refund instead of changing the order.
+- **Kitchen and payment are independent.** `orders.status` tracks the kitchen (`preparing → ready → served`) and `orders.payment_status` tracks money, so food is never blocked by a slow payment. Stock is taken when the order is placed and returned if it is cancelled.
+- **Public endpoints are narrow.** Table menus are reached by a random 24-character token, never a table id. Public responses leave out stock, SKU and barcode, and are rate limited per IP. A customer's order id is the key to its status, payments and live socket.
+- **Customer WebSocket without login.** `/ws/public?order=<id>` checks the origin, only accepts table QR orders and caps connections per IP. It forwards only the event type and kitchen status; the phone then refetches from the public API.
+- **Manual transfer proofs are private.** Proof images go to the private bucket and are shown to the cashier through 15-minute signed URLs. The UI reminds the cashier to check the bank statement before confirming, because a screenshot can be faked.
 - **Why Railway for the API.** Serverless functions cannot hold long-lived WebSocket connections, so the API runs as a long-lived Bun process.
 
 ## Running locally
@@ -103,8 +124,9 @@ Other targets: `make help`, `make typecheck`, `make db-generate`, `make db-studi
 ## Deployment
 
 1. **Database:** run `make db-migrate` against the production branch before deploying.
-2. **API on Railway:** root directory `/`, start command `bun run --filter api start`, healthcheck `/health`, region Singapore. Set `DATABASE_URL` (pooled), `APP_ORIGIN`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN`, the `AWS_*` storage variables and, if the demo is enabled, `DEMO_EMAIL`.
-3. **Web on Vercel:** root directory `apps/web`. Set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` and, optionally, `NEXT_PUBLIC_DEMO_EMAIL` / `NEXT_PUBLIC_DEMO_PASSWORD`. Set `DEMO_EMAIL` on the API first, so the demo account is locked before its password is published.
-4. **DNS:** CNAME `pos` to Vercel and `api.pos` to Railway.
+2. **API on Railway:** root directory `/`, start command `bun run --filter api start`, healthcheck `/health`, region Singapore. Set `DATABASE_URL` (pooled), `APP_ORIGIN`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN`, the `AWS_*` storage variables and, if the demo is enabled, `DEMO_EMAIL`. For online payments set `XENDIT_SECRET_KEY` and `XENDIT_WEBHOOK_TOKEN` together; without the secret key, online payment requests return `503` and customers are asked to pay at the cashier.
+3. **Xendit webhooks:** in the Xendit dashboard, point Payment Request events to `https://api.pos.wisnuaditya.id/api/webhooks/xendit` and Invoice events to `https://api.pos.wisnuaditya.id/api/webhooks/xendit/invoice`. A request without the callback token must return `401`.
+4. **Web on Vercel:** root directory `apps/web`. Set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` and, optionally, `NEXT_PUBLIC_DEMO_EMAIL` / `NEXT_PUBLIC_DEMO_PASSWORD`. Set `DEMO_EMAIL` on the API first, so the demo account is locked before its password is published.
+5. **DNS:** CNAME `pos` to Vercel and `api.pos` to Railway.
 
 Secrets live only in the API environment. `NEXT_PUBLIC_*` variables are bundled into browser JavaScript and must never contain secrets.
