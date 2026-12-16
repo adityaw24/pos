@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Armchair,
   Banknote,
   CircleCheck,
   Clock,
@@ -76,6 +77,32 @@ type ShiftSummary = {
 
 type ShiftState = { shift: Shift | null; summary?: ShiftSummary };
 
+type Receipt = {
+  order: { invoiceNo: string; total: number };
+  payment: { cashReceived: number; changeAmount: number };
+};
+
+type QueueOrder = {
+  id: string;
+  invoiceNo: string;
+  status: string;
+  paymentStatus: string;
+  customerName: string | null;
+  note: string | null;
+  total: number;
+  createdAt: string;
+  tableName: string | null;
+  items: { name: string; qty: number; lineTotal: number }[];
+};
+
+type QueueAction = { id: string; kind: "pay" | "cancel" };
+
+const KITCHEN_LABEL: Record<string, { text: string; tone: string }> = {
+  preparing: { text: "Diproses dapur", tone: "bg-warning-soft text-warning" },
+  ready: { text: "Siap diantar", tone: "bg-primary-soft text-primary" },
+  served: { text: "Sudah disajikan", tone: "bg-surface-2 text-muted" },
+};
+
 const clock = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" });
 
 const rupiah = new Intl.NumberFormat("id-ID", {
@@ -101,7 +128,7 @@ export default function KasirPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [receipt, setReceipt] = useState<CheckoutResult | null>(null);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [realtime, setRealtime] = useState(false);
   const [shiftState, setShiftState] = useState<ShiftState | null>(null);
   const [openingInput, setOpeningInput] = useState("");
@@ -110,6 +137,14 @@ export default function KasirPage() {
   const [shiftError, setShiftError] = useState<string | null>(null);
   const [closeDialog, setCloseDialog] = useState(false);
   const [closedResult, setClosedResult] = useState<ShiftState | null>(null);
+  const [queue, setQueue] = useState<QueueOrder[]>([]);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueAction, setQueueAction] = useState<QueueAction | null>(null);
+  const [queueInput, setQueueInput] = useState("");
+  const [queuePending, setQueuePending] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const canQueue = me !== null && me.role !== "kitchen";
 
   const handleAuthError = useCallback(
     (err: unknown) => {
@@ -156,9 +191,24 @@ export default function KasirPage() {
       });
   }, [handleAuthError]);
 
+  const loadQueue = useCallback(() => {
+    api<{ orders: QueueOrder[] }>("/api/orders/queue")
+      .then((data) => {
+        setQueue(data.orders);
+        setQueueLoadError(null);
+      })
+      .catch((err: unknown) => {
+        if (!handleAuthError(err)) setQueueLoadError("Gagal memuat antrean meja.");
+      });
+  }, [handleAuthError]);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (canQueue) loadQueue();
+  }, [canQueue, loadQueue]);
 
   useOutletSocket({
     enabled: me !== null,
@@ -166,8 +216,18 @@ export default function KasirPage() {
       if (event.type === "connected") setRealtime(true);
       if (event.type === "order.paid" || event.type === "product.updated") loadProducts();
       if (event.type === "category.updated") loadAll();
+      if (event.type === "order.created" || event.type === "order.cancelled") loadProducts();
+      if (
+        canQueue &&
+        (event.type === "order.created" || event.type === "order.paid" || event.type === "order.cancelled")
+      ) {
+        loadQueue();
+      }
     },
-    onReconnect: loadAll,
+    onReconnect: () => {
+      loadAll();
+      if (canQueue) loadQueue();
+    },
   });
 
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
@@ -300,6 +360,89 @@ export default function KasirPage() {
     }
   }
 
+  function openQueue() {
+    setQueueOpen(true);
+    setQueueAction(null);
+    setQueueError(null);
+    loadQueue();
+  }
+
+  function dismissQueue() {
+    if (queuePending) return;
+    setQueueOpen(false);
+    setQueueAction(null);
+  }
+
+  function startQueueAction(id: string, kind: QueueAction["kind"]) {
+    setQueueAction({ id, kind });
+    setQueueInput("");
+    setQueueError(null);
+  }
+
+  async function handleQueuePay(order: QueueOrder) {
+    const cashReceived = Number(queueInput) || 0;
+    if (queuePending || cashReceived < order.total) return;
+    setQueuePending(true);
+    setQueueError(null);
+    try {
+      const result = await api<Receipt>(`/api/orders/${order.id}/pay-cash`, {
+        method: "POST",
+        body: JSON.stringify({ cashReceived }),
+      });
+      setReceipt(result);
+      setQueueAction(null);
+      setQueueOpen(false);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && err.status === 409 && err.message === "Open a shift first") {
+        setQueueError("Shift belum dibuka. Buka shift dulu sebelum menerima pembayaran.");
+      } else if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+        setQueueAction(null);
+        setQueueError("Order ini sudah dibayar atau dibatalkan. Antrean sudah diperbarui.");
+      } else if (err instanceof ApiError && err.status === 400) {
+        setQueueError("Uang diterima kurang dari total.");
+      } else if (err instanceof ApiError && err.status === 429) {
+        setQueueError(TOO_MANY_REQUESTS);
+      } else {
+        setQueueError("Gagal menerima pembayaran. Coba lagi.");
+      }
+    } finally {
+      setQueuePending(false);
+      loadQueue();
+      loadShift();
+    }
+  }
+
+  async function handleQueueCancel(order: QueueOrder) {
+    const reason = queueInput.trim();
+    if (queuePending || !reason) return;
+    setQueuePending(true);
+    setQueueError(null);
+    try {
+      await api(`/api/orders/${order.id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      setQueueAction(null);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+        setQueueAction(null);
+        setQueueError("Order ini sudah dibayar atau dibatalkan. Antrean sudah diperbarui.");
+      } else if (err instanceof ApiError && err.status === 400) {
+        setQueueError("Isi alasan pembatalan.");
+      } else if (err instanceof ApiError && err.status === 429) {
+        setQueueError(TOO_MANY_REQUESTS);
+      } else {
+        setQueueError("Gagal membatalkan order. Coba lagi.");
+      }
+    } finally {
+      setQueuePending(false);
+      loadQueue();
+      loadProducts();
+    }
+  }
+
   async function handleLogout() {
     await api("/api/auth/sign-out", { method: "POST", body: "{}" }).catch(() => null);
     router.replace("/login");
@@ -374,6 +517,25 @@ export default function KasirPage() {
               <Clock className="h-4 w-4" aria-hidden="true" />
               <span className="tabular-nums">{clock.format(new Date(shift.openedAt))}</span>
               <span className="hidden lg:inline">· Tutup shift</span>
+            </button>
+          )}
+          {canQueue && (
+            <button
+              type="button"
+              onClick={openQueue}
+              aria-label={`Antrean meja, ${queue.length} order belum dibayar`}
+              className="relative inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2"
+            >
+              <Armchair className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden md:inline">Antrean</span>
+              {queue.length > 0 && (
+                <span
+                  className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-warning px-1 text-[11px] font-bold text-surface shadow-sm tabular-nums"
+                  aria-hidden="true"
+                >
+                  {queue.length}
+                </span>
+              )}
             </button>
           )}
           <ThemeToggle />
@@ -892,6 +1054,261 @@ export default function KasirPage() {
                 Tutup shift
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {queueOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="queue-title"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") dismissQueue();
+          }}
+          className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-t-3xl border border-border bg-surface shadow-2xl sm:rounded-3xl">
+            <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
+              <div>
+                <h2 id="queue-title" className="flex items-center gap-2 text-lg font-semibold">
+                  <Armchair className="h-5 w-5 text-primary" aria-hidden="true" />
+                  Antrean meja
+                </h2>
+                <p className="text-xs text-muted">Order dari QR meja yang belum dibayar.</p>
+              </div>
+              <button
+                type="button"
+                onClick={dismissQueue}
+                disabled={queuePending}
+                aria-label="Tutup"
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-40"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+              {!shift && (
+                <p className="rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning">
+                  Buka shift dulu untuk menerima pembayaran tunai.
+                </p>
+              )}
+              {(queueError ?? queueLoadError) && (
+                <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                  {queueError ?? queueLoadError}
+                </p>
+              )}
+
+              {queue.length === 0 ? (
+                <div className="flex flex-col items-center gap-3 py-10 text-center">
+                  <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-2">
+                    <CircleCheck className="h-6 w-6 text-muted" aria-hidden="true" />
+                  </span>
+                  <p className="text-sm text-muted">Tidak ada order meja yang belum dibayar.</p>
+                </div>
+              ) : (
+                <ul className="space-y-3">
+                  {queue.map((order) => {
+                    const kitchen = KITCHEN_LABEL[order.status] ?? {
+                      text: order.status,
+                      tone: "bg-surface-2 text-muted",
+                    };
+                    const action = queueAction?.id === order.id ? queueAction.kind : null;
+                    const queueCash = Number(queueInput) || 0;
+                    return (
+                      <li key={order.id} className="space-y-3 rounded-2xl border border-border bg-background p-4">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="flex items-center gap-2 font-semibold">
+                              <span className="shrink-0 rounded-md bg-primary-soft px-2 py-0.5 text-xs text-primary">
+                                {order.tableName ?? "Meja"}
+                              </span>
+                              <span className="truncate">{order.customerName ?? "Tanpa nama"}</span>
+                            </p>
+                            <p className="mt-1 text-xs text-muted tabular-nums">
+                              {clock.format(new Date(order.createdAt))} ·{" "}
+                              <span className="font-mono">{order.invoiceNo}</span>
+                            </p>
+                          </div>
+                          <div className="shrink-0 space-y-1 text-right">
+                            <p className="text-lg font-bold tabular-nums">{formatRupiah(order.total)}</p>
+                            <span
+                              className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${kitchen.tone}`}
+                            >
+                              {kitchen.text}
+                            </span>
+                          </div>
+                        </div>
+
+                        <ul className="space-y-0.5 text-sm text-muted">
+                          {order.items.map((item, index) => (
+                            <li key={index} className="flex justify-between gap-2">
+                              <span className="truncate">
+                                {item.qty}× {item.name}
+                              </span>
+                              <span className="shrink-0 tabular-nums">{formatRupiah(item.lineTotal)}</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        {order.note && (
+                          <p className="rounded-lg bg-surface-2 px-3 py-2 text-xs">Catatan: {order.note}</p>
+                        )}
+
+                        {action === "pay" ? (
+                          <form
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              handleQueuePay(order);
+                            }}
+                            className="space-y-2 border-t border-border pt-3"
+                          >
+                            <label htmlFor={`queue-cash-${order.id}`} className="block text-sm font-medium">
+                              Uang diterima (tunai)
+                            </label>
+                            <div className="flex items-center rounded-xl border border-border bg-surface px-3 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+                              <span className="text-sm text-muted" aria-hidden="true">
+                                Rp
+                              </span>
+                              <input
+                                id={`queue-cash-${order.id}`}
+                                inputMode="numeric"
+                                autoFocus
+                                value={queueInput}
+                                onChange={(event) =>
+                                  setQueueInput(event.target.value.replace(/\D/g, "").slice(0, 10))
+                                }
+                                placeholder="0"
+                                className="w-full bg-transparent px-2 py-2.5 text-lg font-semibold tabular-nums outline-none"
+                              />
+                            </div>
+                            <div className="grid grid-cols-4 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setQueueInput(String(order.total))}
+                                className="rounded-lg border border-primary/40 bg-primary-soft px-2 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary"
+                              >
+                                Uang pas
+                              </button>
+                              {QUICK_CASH.map((amount) => (
+                                <button
+                                  key={amount}
+                                  type="button"
+                                  onClick={() => setQueueInput(String(amount))}
+                                  className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium tabular-nums transition-colors hover:border-primary/50 hover:bg-surface-2"
+                                >
+                                  {amount / 1000}rb
+                                </button>
+                              ))}
+                            </div>
+                            {queueCash > 0 && (
+                              <p
+                                className={`flex justify-between rounded-lg px-3 py-2 text-sm font-semibold tabular-nums ${
+                                  queueCash >= order.total
+                                    ? "bg-primary-soft text-primary"
+                                    : "bg-warning-soft text-warning"
+                                }`}
+                              >
+                                <span>{queueCash >= order.total ? "Kembalian" : "Kurang"}</span>
+                                <span>{formatRupiah(Math.abs(queueCash - order.total))}</span>
+                              </p>
+                            )}
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setQueueAction(null)}
+                                disabled={queuePending}
+                                className="rounded-xl border border-border px-4 py-2.5 text-sm font-medium transition-colors hover:bg-surface-2 disabled:opacity-40"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={queuePending || queueCash < order.total}
+                                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+                              >
+                                {queuePending ? (
+                                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Banknote className="h-4 w-4" aria-hidden="true" />
+                                )}
+                                Terima {formatRupiah(order.total)}
+                              </button>
+                            </div>
+                          </form>
+                        ) : action === "cancel" ? (
+                          <form
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              handleQueueCancel(order);
+                            }}
+                            className="space-y-2 border-t border-border pt-3"
+                          >
+                            <label htmlFor={`queue-reason-${order.id}`} className="block text-sm font-medium">
+                              Alasan pembatalan
+                            </label>
+                            <input
+                              id={`queue-reason-${order.id}`}
+                              autoFocus
+                              maxLength={200}
+                              value={queueInput}
+                              onChange={(event) => setQueueInput(event.target.value)}
+                              placeholder="Misal: customer batal pesan"
+                              className="w-full rounded-xl border border-border bg-surface px-3 py-2.5 text-sm outline-none focus:border-danger focus:ring-2 focus:ring-danger/20"
+                            />
+                            <p className="text-xs text-muted">
+                              Stok menu dikembalikan. Order yang dibatalkan tidak bisa dipulihkan.
+                            </p>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setQueueAction(null)}
+                                disabled={queuePending}
+                                className="rounded-xl border border-border px-4 py-2.5 text-sm font-medium transition-colors hover:bg-surface-2 disabled:opacity-40"
+                              >
+                                Kembali
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={queuePending || queueInput.trim() === ""}
+                                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-danger px-4 py-2.5 text-sm font-semibold text-surface transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                {queuePending && (
+                                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                )}
+                                Batalkan order
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => startQueueAction(order.id, "cancel")}
+                              disabled={queuePending}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-border px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-40"
+                            >
+                              <X className="h-4 w-4" aria-hidden="true" />
+                              Batalkan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startQueueAction(order.id, "pay")}
+                              disabled={!shift || queuePending}
+                              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/25 transition hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+                            >
+                              <Banknote className="h-4 w-4" aria-hidden="true" />
+                              Terima tunai
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           </div>
         </div>
       )}

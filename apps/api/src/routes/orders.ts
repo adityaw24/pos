@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   db,
   desc,
   diningTables,
@@ -58,6 +59,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // within the window. Table orders go to the kitchen right away and are paid separately, any time.
 const MAX_UNPAID_PER_TABLE = 10;
 const UNPAID_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+const payCashInput = z.object({
+  cashReceived: z.number().int().min(0).max(MAX_TOTAL),
+});
+
+const cancelInput = z.object({
+  reason: z.string().trim().min(1).max(200),
+});
 
 const tableOrderInput = z.object({
   token: z.string().regex(/^[A-Za-z0-9_-]{24}$/),
@@ -258,6 +267,193 @@ export function createOrderRoutes(publish: Publish) {
       });
 
       return c.json(result, 201);
+    } catch (err) {
+      if (err instanceof CheckoutError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
+
+  // Registered before /orders/:id so "queue" is never parsed as an order id.
+  // Unpaid table orders, oldest first, whatever their kitchen status.
+  routes.get("/orders/queue", requireAuth("owner", "admin", "cashier"), async (c) => {
+    const user = c.get("user");
+    const rows = await db
+      .select({
+        id: orders.id,
+        invoiceNo: orders.invoiceNo,
+        status: orders.status,
+        paymentStatus: orders.paymentStatus,
+        customerName: orders.customerName,
+        note: orders.note,
+        total: orders.total,
+        createdAt: orders.createdAt,
+        tableName: diningTables.name,
+      })
+      .from(orders)
+      .leftJoin(diningTables, eq(diningTables.id, orders.tableId))
+      .where(
+        and(
+          eq(orders.outletId, user.outletId),
+          eq(orders.source, "table_qr"),
+          eq(orders.paymentStatus, "unpaid"),
+          gte(orders.createdAt, new Date(Date.now() - UNPAID_WINDOW_MS)),
+        ),
+      )
+      .orderBy(asc(orders.createdAt));
+
+    const open = rows.filter((order) => order.status !== "cancelled");
+    const items = await Promise.all(
+      open.map((order) =>
+        db
+          .select({ name: orderItems.productName, qty: orderItems.qty, lineTotal: orderItems.lineTotal })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, order.id)),
+      ),
+    );
+    return c.json({ orders: open.map((order, i) => ({ ...order, items: items[i] })) });
+  });
+
+  // Cash for an order placed earlier (table QR). Stock was already taken when it was ordered.
+  routes.post("/orders/:id/pay-cash", requireAuth("owner", "admin", "cashier"), async (c) => {
+    const id = idParam.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Not found" }, 404);
+    const parsed = payCashInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid input", fields: z.flattenError(parsed.error).fieldErrors }, 400);
+    }
+    const { cashReceived } = parsed.data;
+    const user = c.get("user");
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        // Same share lock as checkout: a closing shift waits for this payment.
+        const [shift] = await tx
+          .select({ id: shifts.id })
+          .from(shifts)
+          .where(
+            and(
+              eq(shifts.cashierId, user.id),
+              eq(shifts.outletId, user.outletId),
+              eq(shifts.status, "open"),
+            ),
+          )
+          .for("share");
+        if (!shift) throw new CheckoutError(409, "Open a shift first");
+
+        const [order] = await tx
+          .select({
+            id: orders.id,
+            invoiceNo: orders.invoiceNo,
+            total: orders.total,
+            status: orders.status,
+            paymentStatus: orders.paymentStatus,
+          })
+          .from(orders)
+          .where(and(eq(orders.id, id.data), eq(orders.outletId, user.outletId)))
+          .for("update");
+        if (!order) throw new CheckoutError(404, "Not found");
+        if (order.status === "cancelled") throw new CheckoutError(409, "Order cancelled");
+        if (order.paymentStatus === "paid") throw new CheckoutError(409, "Order already paid");
+        if (cashReceived < order.total) throw new CheckoutError(400, "Cash received is less than total");
+
+        const paidAt = new Date();
+        await tx
+          .update(orders)
+          .set({ paymentStatus: "paid", paidAt, shiftId: shift.id, cashierId: user.id })
+          .where(eq(orders.id, order.id));
+
+        const changeAmount = cashReceived - order.total;
+        if (order.total > 0) {
+          await tx.insert(payments).values({
+            orderId: order.id,
+            method: "cash",
+            status: "settled",
+            amount: order.total,
+            cashReceived,
+            changeAmount,
+            receivedBy: user.id,
+            paidAt,
+          });
+        }
+        return {
+          order: { id: order.id, invoiceNo: order.invoiceNo, total: order.total, paidAt },
+          payment: { method: "cash" as const, cashReceived, changeAmount },
+        };
+      });
+
+      publish(user.outletId, {
+        type: "order.paid",
+        orderId: result.order.id,
+        invoiceNo: result.order.invoiceNo,
+        total: result.order.total,
+        method: "cash",
+        source: "table_qr",
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof CheckoutError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
+
+  // Only unpaid orders can be cancelled; their stock goes back. Paid orders would need a refund flow.
+  routes.post("/orders/:id/cancel", requireAuth("owner", "admin", "cashier"), async (c) => {
+    const id = idParam.safeParse(c.req.param("id"));
+    if (!id.success) return c.json({ error: "Not found" }, 404);
+    const parsed = cancelInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid input", fields: z.flattenError(parsed.error).fieldErrors }, 400);
+    }
+    const user = c.get("user");
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [order] = await tx
+          .select({
+            id: orders.id,
+            invoiceNo: orders.invoiceNo,
+            status: orders.status,
+            paymentStatus: orders.paymentStatus,
+          })
+          .from(orders)
+          .where(and(eq(orders.id, id.data), eq(orders.outletId, user.outletId)))
+          .for("update");
+        if (!order) throw new CheckoutError(404, "Not found");
+        if (order.status === "cancelled") throw new CheckoutError(409, "Order already cancelled");
+        if (order.paymentStatus !== "unpaid") throw new CheckoutError(409, "Paid orders cannot be cancelled");
+
+        const lines = await tx
+          .select({ productId: orderItems.productId, qty: orderItems.qty })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, order.id));
+        const restock = new Map<string, number>();
+        for (const line of lines) {
+          if (line.productId) restock.set(line.productId, (restock.get(line.productId) ?? 0) + line.qty);
+        }
+        // Same stable lock order as checkout to avoid deadlocks.
+        for (const productId of [...restock.keys()].sort()) {
+          const [product] = await tx
+            .select({ id: products.id, trackStock: products.trackStock, stock: products.stock })
+            .from(products)
+            .where(eq(products.id, productId))
+            .for("update");
+          if (product?.trackStock) {
+            await tx
+              .update(products)
+              .set({ stock: product.stock + (restock.get(productId) ?? 0) })
+              .where(eq(products.id, product.id));
+          }
+        }
+
+        await tx
+          .update(orders)
+          .set({ status: "cancelled", cancelReason: parsed.data.reason })
+          .where(eq(orders.id, order.id));
+        return { id: order.id, invoiceNo: order.invoiceNo };
+      });
+
+      publish(user.outletId, { type: "order.cancelled", orderId: result.id, invoiceNo: result.invoiceNo });
+      return c.json({ order: { ...result, status: "cancelled" } });
     } catch (err) {
       if (err instanceof CheckoutError) return c.json({ error: err.message }, err.status);
       throw err;
