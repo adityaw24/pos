@@ -8,6 +8,10 @@ import {
   Lock,
   LogIn,
   Mail,
+  ChefHat,
+  CircleCheck,
+  QrCode,
+  ReceiptText,
   ShieldCheck,
   Sparkles,
   Store,
@@ -71,21 +75,77 @@ export default function LoginPage() {
 
   return (
     <main className="grid min-h-dvh flex-1 lg:grid-cols-2">
-      <section className="relative hidden overflow-hidden bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 p-12 text-white lg:flex lg:flex-col lg:justify-between">
+      <section className="relative hidden overflow-hidden bg-gradient-to-br from-emerald-500 via-emerald-700 to-teal-950 p-12 text-white lg:flex lg:flex-col lg:justify-between">
         <div
-          className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/10 blur-3xl"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(rgba(255,255,255,0.12)_1px,transparent_1px)] [background-size:22px_22px] [mask-image:linear-gradient(to_bottom,black,transparent_85%)]"
           aria-hidden="true"
         />
         <div
-          className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-teal-300/20 blur-3xl"
+          className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full bg-emerald-300/25 blur-3xl"
           aria-hidden="true"
         />
+        <div
+          className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-teal-400/20 blur-3xl"
+          aria-hidden="true"
+        />
+
         <div className="relative flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25 backdrop-blur">
-            <Store className="h-6 w-6" aria-hidden="true" />
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white text-emerald-600 shadow-lg shadow-emerald-950/30">
+            <ReceiptText className="h-6 w-6" aria-hidden="true" />
           </span>
           <span className="text-lg font-semibold">POS Kasir</span>
         </div>
+
+        <div className="relative flex flex-1 items-center justify-center py-10" aria-hidden="true">
+          <div className="relative w-full max-w-sm">
+            <div className="rotate-[-3deg] rounded-3xl border border-white/20 bg-white/10 p-5 shadow-2xl shadow-emerald-950/40 backdrop-blur-md">
+              <div className="flex items-center justify-between text-xs text-white/70">
+                <span className="font-mono">DEMO-20261216-A7381</span>
+                <span>Meja 4</span>
+              </div>
+              <div className="mt-4 space-y-2.5 text-sm">
+                {[
+                  { name: "Nasi Goreng Spesial", qty: 2, price: "Rp 56.000" },
+                  { name: "Es Teh Manis", qty: 2, price: "Rp 10.000" },
+                  { name: "Kopi Susu Gula Aren", qty: 1, price: "Rp 22.000" },
+                ].map((item) => (
+                  <div key={item.name} className="flex justify-between gap-3">
+                    <span className="truncate text-white/90">
+                      <span className="text-white/60">{item.qty}×</span> {item.name}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-white/90">{item.price}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-4 flex items-end justify-between border-t border-dashed border-white/25 pt-3">
+                <span className="text-xs text-white/70">Total (pajak 11%)</span>
+                <span className="text-2xl font-bold tabular-nums">Rp 97.680</span>
+              </div>
+            </div>
+
+            <div className="absolute -right-6 -top-6 flex items-center gap-2.5 rounded-2xl bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-xl shadow-emerald-950/30">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600">
+                <QrCode className="h-4 w-4" />
+              </span>
+              <span>
+                <span className="block text-[11px] text-slate-500">QRIS diterima</span>
+                <span className="font-semibold">Lunas</span>
+              </span>
+            </div>
+
+            <div className="absolute -bottom-7 -left-6 flex items-center gap-2.5 rounded-2xl bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-xl shadow-emerald-950/30">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-100 text-amber-600">
+                <ChefHat className="h-4 w-4" />
+              </span>
+              <span>
+                <span className="block text-[11px] text-slate-500">Dapur</span>
+                <span className="font-semibold">Siap diantar</span>
+              </span>
+              <CircleCheck className="h-4 w-4 text-emerald-500" />
+            </div>
+          </div>
+        </div>
+
         <div className="relative max-w-md space-y-6">
           <h2 className="text-4xl font-bold leading-tight tracking-tight">
             Kasir cepat untuk kafe dan restoran.
