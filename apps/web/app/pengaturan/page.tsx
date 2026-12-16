@@ -1,6 +1,20 @@
 "use client";
 
-import { ArrowLeft, Check, Dices, KeyRound, LoaderCircle, Percent, Power, Store, UserPlus, Users } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Dices,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LoaderCircle,
+  LockKeyhole,
+  Percent,
+  Power,
+  Store,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
@@ -63,6 +77,19 @@ function staffErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+// Better Auth's change-password replies 400 with a code; the demo account is blocked with 403 by the API.
+function passwordErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    const code = (err.data as { code?: unknown } | null)?.code;
+    if (code === "INVALID_PASSWORD") return "Password lama salah.";
+    if (code === "PASSWORD_TOO_SHORT") return `Password baru minimal ${MIN_PASSWORD} karakter.`;
+    if (code === "PASSWORD_TOO_LONG") return "Password baru terlalu panjang.";
+    if (err.status === 403) return "Akun demo tidak bisa mengganti password.";
+    if (err.status === 429) return "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.";
+  }
+  return "Gagal mengganti password. Coba lagi.";
+}
+
 const sortStaff = (rows: StaffUser[]) =>
   [...rows].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "id"));
 
@@ -107,6 +134,13 @@ export default function PengaturanPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resetId, setResetId] = useState<string | null>(null);
   const [resetPassword, setResetPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordChanged, setPasswordChanged] = useState(false);
 
   useEffect(() => {
     let ignore = false;
@@ -176,6 +210,49 @@ export default function PengaturanPage() {
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function changePassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changingPassword) return;
+    setPasswordChanged(false);
+    if (!currentPassword) {
+      setPasswordError("Isi password lama.");
+      return;
+    }
+    if (newPassword.length < MIN_PASSWORD) {
+      setPasswordError(`Password baru minimal ${MIN_PASSWORD} karakter.`);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("Konfirmasi password baru tidak sama.");
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordError("Password baru harus berbeda dari password lama.");
+      return;
+    }
+    setChangingPassword(true);
+    setPasswordError(null);
+    try {
+      // Other devices are signed out; this browser gets a fresh session cookie.
+      await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword, revokeOtherSessions: true }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordChanged(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      setPasswordError(passwordErrorMessage(err));
+    } finally {
+      setChangingPassword(false);
     }
   }
 
@@ -302,6 +379,81 @@ export default function PengaturanPage() {
           <p role="alert" className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger">
             {loadError}
           </p>
+        )}
+
+        {me && (
+          <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <LockKeyhole className="h-4 w-4 text-primary" aria-hidden="true" />
+              Ganti password
+            </h2>
+            <p className="mt-1 text-xs text-muted">
+              Setelah diganti, perangkat lain yang memakai akun ini otomatis keluar.
+            </p>
+            <form onSubmit={changePassword} className="mt-4 space-y-3" noValidate>
+              {(
+                [
+                  { id: "current-password", label: "Password lama", value: currentPassword, set: setCurrentPassword, auto: "current-password" },
+                  { id: "new-password", label: `Password baru (min. ${MIN_PASSWORD} karakter)`, value: newPassword, set: setNewPassword, auto: "new-password" },
+                  { id: "confirm-password", label: "Ulangi password baru", value: confirmPassword, set: setConfirmPassword, auto: "new-password" },
+                ] as const
+              ).map((field) => (
+                <div key={field.id} className="space-y-1">
+                  <label htmlFor={field.id} className="block text-xs font-medium">
+                    {field.label}
+                  </label>
+                  <input
+                    id={field.id}
+                    type={showPasswords ? "text" : "password"}
+                    autoComplete={field.auto}
+                    value={field.value}
+                    onChange={(event) => {
+                      field.set(event.target.value);
+                      setPasswordError(null);
+                      setPasswordChanged(false);
+                    }}
+                    className={inputClass}
+                  />
+                </div>
+              ))}
+              {passwordError && (
+                <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+                  {passwordError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((value) => !value)}
+                  aria-pressed={showPasswords}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-foreground"
+                >
+                  {showPasswords ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {showPasswords ? "Sembunyikan" : "Tampilkan"} password
+                </button>
+                <div className="flex items-center gap-3">
+                  {passwordChanged && (
+                    <span className="inline-flex items-center gap-1.5 text-sm text-primary" role="status">
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      Password diganti
+                    </span>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={changingPassword}
+                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    {changingPassword && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                    Ganti password
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
         )}
 
         {me && (me.role === "owner" || me.role === "admin") && (
@@ -630,7 +782,7 @@ export default function PengaturanPage() {
 
         {me && me.role !== "owner" && me.role !== "admin" && (
           <p className="rounded-2xl border border-border bg-surface p-5 text-sm text-muted shadow-sm">
-            Pengaturan outlet hanya untuk owner dan admin.
+            Pajak, service, dan akun karyawan diatur oleh owner. Kalau lupa password, minta owner mengatur ulang.
           </p>
         )}
       </main>
