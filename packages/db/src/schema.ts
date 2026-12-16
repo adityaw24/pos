@@ -175,6 +175,7 @@ export const categories = pgTable(
       .references(() => outlets.id),
     name: text("name").notNull(),
     sortOrder: integer("sort_order").notNull().default(0),
+    needsKitchen: boolean("needs_kitchen").notNull().default(true),
     createdAt: createdAt(),
   },
   (t) => [index("categories_outlet_idx").on(t.outletId)],

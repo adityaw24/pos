@@ -1,6 +1,7 @@
 import {
   and,
   asc,
+  categories,
   db,
   desc,
   diningTables,
@@ -107,10 +108,28 @@ class CheckoutError extends Error {
 }
 
 type Line = {
-  product: { id: string; name: string; price: number; trackStock: boolean; stock: number };
+  product: {
+    id: string;
+    name: string;
+    price: number;
+    trackStock: boolean;
+    stock: number;
+    categoryId: string | null;
+  };
   qty: number;
   lineTotal: number;
 };
+
+const needsKitchen = (lines: Line[], skipKitchen: Set<string>) =>
+  lines.some((line) => line.product.categoryId === null || !skipKitchen.has(line.product.categoryId));
+
+async function categoriesSkippingKitchen(outletId: string): Promise<Set<string>> {
+  const rows = await db
+    .select({ id: categories.id })
+    .from(categories)
+    .where(and(eq(categories.outletId, outletId), eq(categories.needsKitchen, false)));
+  return new Set(rows.map((row) => row.id));
+}
 
 function invoiceNumber(prefix: string): string {
   const date = new Intl.DateTimeFormat("en-CA", {
@@ -180,6 +199,7 @@ export function createOrderRoutes(publish: Publish) {
               price: products.price,
               trackStock: products.trackStock,
               stock: products.stock,
+              categoryId: products.categoryId,
             })
             .from(products)
             .where(
@@ -215,6 +235,7 @@ export function createOrderRoutes(publish: Publish) {
           }
         }
 
+        const toKitchen = needsKitchen(lines, await categoriesSkippingKitchen(user.outletId));
         const paidAt = new Date();
         const [order] = await tx
           .insert(orders)
@@ -225,7 +246,7 @@ export function createOrderRoutes(publish: Publish) {
             shiftId: shift.id,
             cashierId: user.id,
             // Paid at the counter, but the kitchen still has to make it; same flow as table orders.
-            status: "preparing",
+            status: toKitchen ? "preparing" : "served",
             paymentStatus: "paid",
             subtotal,
             serviceCharge,
@@ -743,6 +764,7 @@ export function createOrderRoutes(publish: Publish) {
               price: products.price,
               trackStock: products.trackStock,
               stock: products.stock,
+              categoryId: products.categoryId,
             })
             .from(products)
             .where(
@@ -775,6 +797,7 @@ export function createOrderRoutes(publish: Publish) {
           }
         }
 
+        const toKitchen = needsKitchen(lines, await categoriesSkippingKitchen(table.outletId));
         const [order] = await tx
           .insert(orders)
           .values({
@@ -783,7 +806,7 @@ export function createOrderRoutes(publish: Publish) {
             source: "table_qr",
             tableId: table.id,
             customerName,
-            status: "preparing",
+            status: toKitchen ? "preparing" : "ready",
             paymentStatus: "unpaid",
             subtotal,
             serviceCharge,

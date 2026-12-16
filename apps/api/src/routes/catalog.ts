@@ -33,6 +33,7 @@ const bankInput = z
 const categoryInput = z.object({
   name: z.string().trim().min(1).max(80),
   sortOrder: z.number().int().min(0).max(10_000).optional(),
+  needsKitchen: z.boolean().optional(),
 });
 
 const productInput = z.object({

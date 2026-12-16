@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChartColumn,
   Check,
+  ChefHat,
   CircleCheck,
   ImagePlus,
   LoaderCircle,
@@ -30,7 +31,7 @@ type Me = {
   role: "owner" | "admin" | "cashier" | "kitchen";
 };
 
-type Category = { id: string; name: string };
+type Category = { id: string; name: string; needsKitchen: boolean };
 
 type Product = {
   id: string;
@@ -362,6 +363,27 @@ export default function KelolaPage() {
           return next;
         });
       }
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      setCategoryError(
+        err instanceof ApiError && err.status === 403
+          ? "Akun ini tidak punya akses mengubah kategori."
+          : "Gagal menyimpan kategori. Coba lagi.",
+      );
+    } finally {
+      setCategorySaving(null);
+    }
+  }
+
+  async function toggleKitchen(category: Category) {
+    setCategorySaving(category.id);
+    setCategoryError(null);
+    try {
+      const saved = await api<Category>(`/api/categories/${category.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ needsKitchen: !category.needsKitchen }),
+      });
+      setCategories((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
     } catch (err) {
       if (handleAuthError(err)) return;
       setCategoryError(
@@ -747,13 +769,13 @@ export default function KelolaPage() {
                     const changed = value.trim() !== category.name && value.trim() !== "";
                     const count = products.filter((p) => p.categoryId === category.id).length;
                     return (
-                      <li key={category.id}>
+                      <li key={category.id} className="space-y-1.5 rounded-xl border border-border bg-background p-2">
                         <form
                           onSubmit={(event) => {
                             event.preventDefault();
                             if (changed) saveCategory(category);
                           }}
-                          className="flex items-center gap-2 rounded-xl border border-border bg-background p-2"
+                          className="flex items-center gap-2"
                         >
                           <label htmlFor={`category-${category.id}`} className="sr-only">
                             Nama kategori {category.name}
@@ -784,6 +806,39 @@ export default function KelolaPage() {
                             )}
                           </button>
                         </form>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={category.needsKitchen}
+                          onClick={() => toggleKitchen(category)}
+                          disabled={categorySaving !== null}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-surface-2 disabled:opacity-50"
+                        >
+                          <ChefHat
+                            className={`h-4 w-4 shrink-0 ${category.needsKitchen ? "text-primary" : "text-muted"}`}
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="font-medium">Masuk dapur</span>
+                            <span className="block text-muted">
+                              {category.needsKitchen
+                                ? "Order dimasak dulu di dapur."
+                                : "Langsung diserahkan, tidak masuk antrean masak."}
+                            </span>
+                          </span>
+                          <span
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              category.needsKitchen ? "bg-primary" : "bg-border"
+                            }`}
+                            aria-hidden="true"
+                          >
+                            <span
+                              className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                                category.needsKitchen ? "translate-x-4.5" : "translate-x-0.5"
+                              }`}
+                            />
+                          </span>
+                        </button>
                       </li>
                     );
                   })}

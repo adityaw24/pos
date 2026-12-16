@@ -1,0 +1,1 @@
+ALTER TABLE "categories" ADD COLUMN "needs_kitchen" boolean DEFAULT true NOT NULL;
