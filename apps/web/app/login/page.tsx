@@ -9,6 +9,7 @@ import {
   LogIn,
   Mail,
   ShieldCheck,
+  Sparkles,
   Store,
   Zap,
 } from "lucide-react";
@@ -22,6 +23,10 @@ const HIGHLIGHTS = [
   { Icon: Banknote, text: "Hitung total, pajak, dan kembalian otomatis" },
   { Icon: ShieldCheck, text: "Harga dan stok divalidasi di server" },
 ];
+
+// Intentionally public: the API locks this account down (cashier role, no credential changes).
+const DEMO_EMAIL = process.env.NEXT_PUBLIC_DEMO_EMAIL;
+const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD;
 
 function loginErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -37,20 +42,14 @@ export default function LoginPage() {
   const [pending, setPending] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-
+  async function signIn(email: FormDataEntryValue | null, password: FormDataEntryValue | null) {
     setShowPassword(false);
     setPending(true);
     setError(null);
     try {
       await api("/api/auth/sign-in/email", {
         method: "POST",
-        body: JSON.stringify({
-          email: form.get("email"),
-          password: form.get("password"),
-        }),
+        body: JSON.stringify({ email, password }),
       });
       router.replace("/kasir");
     } catch (err) {
@@ -58,6 +57,12 @@ export default function LoginPage() {
     } finally {
       setPending(false);
     }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    signIn(form.get("email"), form.get("password"));
   }
 
   const fieldClass =
@@ -180,6 +185,37 @@ export default function LoginPage() {
               {pending ? "Memproses..." : "Masuk"}
             </button>
           </form>
+
+          {DEMO_EMAIL && DEMO_PASSWORD && (
+            <div className="space-y-3 rounded-2xl border border-dashed border-primary/40 bg-primary-soft/40 p-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-semibold">Mau coba langsung?</p>
+                  <p className="text-xs text-muted">
+                    Masuk sebagai kasir demo. Akun ini dipakai bersama pengunjung lain, jadi
+                    transaksi dan shift-nya bisa terlihat oleh siapa saja.
+                  </p>
+                  <p className="truncate font-mono text-xs text-muted">{DEMO_EMAIL}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => signIn(DEMO_EMAIL, DEMO_PASSWORD)}
+                disabled={pending}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-primary/40 bg-surface px-4 py-2.5 text-sm font-semibold text-primary transition hover:border-primary hover:bg-primary-soft disabled:opacity-60"
+              >
+                {pending ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                )}
+                Coba akun demo
+              </button>
+            </div>
+          )}
         </div>
       </section>
     </main>
