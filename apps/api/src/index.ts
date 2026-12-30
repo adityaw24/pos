@@ -12,7 +12,9 @@ import { reportRoutes } from "./routes/reports";
 import { userRoutes } from "./routes/users";
 import { shiftRoutes } from "./routes/shifts";
 import { tableRoutes } from "./routes/tables";
+import { CLIENT_IP_HEADER, identify, isClosed } from "./proxy";
 import { clientIp, rateLimit } from "./rate-limit";
+import { issueTicket, redeemTicket, type StaffSocket } from "./ws-tickets";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
@@ -20,7 +22,7 @@ if (!appOrigin) {
 }
 
 type SocketData =
-  | { kind: "staff"; userId: string; outletId: string; role: Role }
+  | ({ kind: "staff" } & StaffSocket)
   | { kind: "public"; orderId: string; ip: string };
 
 // Customers on one cafe wifi share an IP, so the per-IP cap is generous; it only stops one client hoarding sockets.
@@ -117,6 +119,11 @@ app.get("/api/me", requireAuth(), async (c) => {
   });
 });
 
+app.post("/api/ws-ticket", rateLimit({ windowMs: 60_000, max: 30 }), requireAuth(), (c) => {
+  const user = c.get("user");
+  return c.json({ ticket: issueTicket({ userId: user.id, outletId: user.outletId, role: user.role as Role }) });
+});
+
 // Write endpoints a (shared) demo cashier can reach; keeps one session from flooding the DB.
 app.post("/api/orders/checkout", rateLimit({ windowMs: 60_000, max: 20 }));
 app.post("/api/shifts/*", rateLimit({ windowMs: 60_000, max: 10 }));
@@ -142,14 +149,16 @@ const server = Bun.serve({
   port: Number(process.env.PORT ?? 3001),
   async fetch(req, server) {
     const url = new URL(req.url);
+    const viaProxy = identify(req.headers, server.requestIP(req)?.address);
+    if (isClosed(url.pathname, viaProxy)) {
+      return new Response("Forbidden", { status: 403 });
+    }
     if (url.pathname === "/ws/public") {
       // No cookies here, but only our menu page should open these sockets.
       if (req.headers.get("origin") !== appOrigin) {
         return new Response("Forbidden", { status: 403 });
       }
-      // Same trust rule as clientIp(): Railway appends the real address as the last X-Forwarded-For hop.
-      const ip =
-        req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || server.requestIP(req)?.address || "unknown";
+      const ip = req.headers.get(CLIENT_IP_HEADER) ?? "unknown";
       if (tooManyPublicAttempts(ip) || (publicSocketsByIp.get(ip) ?? 0) >= PUBLIC_WS_MAX_PER_IP) {
         return new Response("Too many requests", { status: 429 });
       }
@@ -169,10 +178,18 @@ const server = Bun.serve({
       return upgraded ? undefined : new Response("Upgrade failed", { status: 400 });
     }
     if (url.pathname === "/ws") {
-      // Browsers send cookies on WebSocket upgrade; reject foreign origins to block cross-site WebSocket hijacking.
+      // Reject foreign origins to block cross-site WebSocket hijacking, for clients that authenticate with the cookie.
       if (req.headers.get("origin") !== appOrigin) {
         return new Response("Forbidden", { status: 403 });
       }
+      const ticket = url.searchParams.get("ticket");
+      if (ticket !== null) {
+        const staff = redeemTicket(ticket);
+        if (!staff) return new Response("Unauthorized", { status: 401 });
+        const upgraded = server.upgrade(req, { data: { kind: "staff", ...staff } });
+        return upgraded ? undefined : new Response("Upgrade failed", { status: 400 });
+      }
+      // Pages opened before tickets existed still connect with their cookie.
       const result = await auth.api.getSession({ headers: req.headers });
       if (!result || !result.user.active) {
         return new Response("Unauthorized", { status: 401 });

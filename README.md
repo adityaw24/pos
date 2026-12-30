@@ -49,8 +49,8 @@ The demo account is shared by all visitors and is locked down: cashier role only
 ## Architecture
 
 ```
-pos.wisnuaditya.id      ──▶ Vercel   : Next.js (frontend only)
-api.pos.wisnuaditya.id  ──▶ Railway  : Hono on Bun + WebSocket
+pos.wisnuaditya.id        ──▶ Vercel   : Next.js, passes /api on to Railway
+<service>.up.railway.app  ──▶ Railway  : Hono on Bun; browsers connect here only for WebSockets
                               ├─▶ Neon Postgres (Singapore)
                               ├─▶ Neon Object Storage (bucket "uploads")
                               └─▶ Xendit (QRIS, VA, hosted checkout) ──webhook──▶ API
@@ -89,9 +89,10 @@ All business logic lives in the API. The frontend never talks to the database.
 - **Public demo without a public admin.** The demo account is a cashier (cannot edit the catalog or upload images), and an API middleware only lets it sign in, sign out and read its session.
 - **Order history is immutable.** Order items keep a snapshot of product name and price, so editing a product never changes past receipts.
 - **Tenant isolation.** `outletId` always comes from the session, never from the request body. Every update is scoped by `id AND outlet_id`.
-- **WebSocket security.** The upgrade checks the `Origin` header (prevents cross-site WebSocket hijacking) and the session; each client only joins its own outlet channel.
+- **WebSocket security.** Vercel does not pass WebSockets on, so they go straight to Railway, where the session cookie is not sent. The page first gets a ticket from `/api/ws-ticket`, valid once and for 30 seconds. The upgrade checks the `Origin` header (prevents cross-site WebSocket hijacking) and the ticket; each client only joins its own outlet channel.
 - **Safe image uploads.** File type is detected from magic bytes, not the file name (SVG is rejected), size is limited to 5 MB, and the bucket is private with short-lived presigned URLs.
-- **Cookies across subdomains.** Web and API share the parent domain `pos.wisnuaditya.id`, so the session cookie is `HttpOnly`, `Secure`, `SameSite=Lax`.
+- **One address for the browser.** Web and API are both on `pos.wisnuaditya.id`, so the session cookie is first-party: `HttpOnly`, `Secure`, `SameSite=Lax`.
+- **The API's own address is closed.** With `PROXY_REQUIRED=true` it only serves `/health` and WebSockets unless Vercel's secret is present. Otherwise anyone could skip Vercel and make up the visitor address the rate limits rely on.
 - **Payments are only settled by verified webhooks.** The browser never marks an order paid. Webhooks must carry the Xendit callback token, the amount and currency must match the stored payment, and only `pending` payments can change, so retried webhooks are harmless. A late payment for a cancelled or already-paid order is recorded instead of changing the order, and shows up in the sales report's refund list.
 - **Local times, WIB days.** Clock times are shown in the viewer's timezone, but "today", date filters and report buckets follow the outlet's day (WIB), the same as the API, so a report never changes with the device that opens it.
 - **Kitchen and payment are independent.** `orders.status` tracks the kitchen (`preparing → ready → served`) and `orders.payment_status` tracks money, so food is never blocked by a slow payment. Stock is taken when the order is placed and returned if it is cancelled.
@@ -133,9 +134,11 @@ Other targets: `make help`, `make typecheck`, `make db-generate`, `make db-studi
 ## Deployment
 
 1. **Database:** run `make db-migrate` against the production branch before deploying.
-2. **API on Railway:** root directory `/`, start command `bun run --filter api start`, healthcheck `/health`, region Singapore. Set `DATABASE_URL` (pooled), `APP_ORIGIN`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN`, the `AWS_*` storage variables and, if the demo is enabled, `DEMO_EMAIL`. For online payments set `XENDIT_SECRET_KEY` and `XENDIT_WEBHOOK_TOKEN` together; without the secret key, online payment requests return `503` and customers are asked to pay at the cashier. For forgot-password emails set the `SMTP_*` variables (check that your Railway plan allows outbound SMTP).
-3. **Xendit webhooks:** in the Xendit dashboard, point Payment Request events to `https://api.pos.wisnuaditya.id/api/webhooks/xendit` and Invoice events to `https://api.pos.wisnuaditya.id/api/webhooks/xendit/invoice`. A request without the callback token must return `401`.
-4. **Web on Vercel:** root directory `apps/web`. Set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` and, optionally, `NEXT_PUBLIC_DEMO_EMAIL` / `NEXT_PUBLIC_DEMO_PASSWORD`. Set `DEMO_EMAIL` on the API first, so the demo account is locked before its password is published.
-5. **DNS:** CNAME `pos` to Vercel and `api.pos` to Railway.
+2. **API on Railway:** root directory `/`, start command `bun run --filter api start`, healthcheck `/health`, region Singapore. Set `DATABASE_URL` (pooled), `APP_ORIGIN`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN`, `PROXY_SECRET` (`openssl rand -hex 32`), `PROXY_REQUIRED=true`, the `AWS_*` storage variables and, if the demo is enabled, `DEMO_EMAIL`. For online payments set `XENDIT_SECRET_KEY` and `XENDIT_WEBHOOK_TOKEN` together; without the secret key, online payment requests return `503` and customers are asked to pay at the cashier. For forgot-password emails set the `SMTP_*` variables (check that your Railway plan allows outbound SMTP).
+3. **Xendit webhooks:** in the Xendit dashboard, point Payment Request events to `https://pos.wisnuaditya.id/api/webhooks/xendit` and Invoice events to `https://pos.wisnuaditya.id/api/webhooks/xendit/invoice`. A request without the callback token must return `401`.
+4. **Web on Vercel:** root directory `apps/web`. Set `API_ORIGIN` (the API's `https://….up.railway.app` address), `PROXY_SECRET` (the same value as on Railway), `NEXT_PUBLIC_API_URL=https://pos.wisnuaditya.id`, `NEXT_PUBLIC_WS_URL=wss://….up.railway.app/ws` and, optionally, `NEXT_PUBLIC_DEMO_EMAIL` / `NEXT_PUBLIC_DEMO_PASSWORD`. Set `DEMO_EMAIL` on the API first, so the demo account is locked before its password is published.
+5. **DNS:** CNAME `pos` to Vercel.
+
+**Switching** from a separate API domain without downtime: add the `railway.app` domain and `PROXY_SECRET` on Railway, set the Vercel variables and deploy, change the Xendit webhooks, and check that a webhook arrives. Only then set `PROXY_REQUIRED=true` and `BETTER_AUTH_URL=https://pos.wisnuaditya.id`, and remove the old API domain.
 
 Secrets live only in the API environment. `NEXT_PUBLIC_*` variables are bundled into browser JavaScript and must never contain secrets.

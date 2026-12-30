@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
+import { CLIENT_IP_HEADER } from "./proxy";
 
 type Bucket = { count: number; resetAt: number };
 
@@ -10,10 +11,9 @@ function sessionKey(c: Context): string {
   return SESSION_COOKIES.map((name) => getCookie(c, name)).find(Boolean) ?? "anonymous";
 }
 
-// Railway's proxy adds the real client address as the last X-Forwarded-For hop;
-// earlier hops come from the client and can be spoofed. Local dev has no proxy, so all share "unknown".
+// Set by identify() in proxy.ts, never by the client.
 export function clientIp(c: Context): string {
-  return c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() || "unknown";
+  return c.req.header(CLIENT_IP_HEADER) ?? "unknown";
 }
 
 /**

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { api } from "@/lib/api";
 
 export type OutletEvent = {
   type: string;
@@ -33,8 +34,24 @@ export function useOutletSocket({ onEvent, onReconnect, enabled = true }: Option
     let stopped = false;
     let connectedBefore = false;
 
-    const connect = () => {
-      ws = new WebSocket(url);
+    const retryLater = () => {
+      if (stopped) return;
+      const delay = Math.min(1000 * 2 ** retry, MAX_DELAY_MS);
+      retry += 1;
+      timer = setTimeout(connect, delay);
+    };
+
+    const connect = async () => {
+      // The socket may be on another domain, where the session cookie is not sent.
+      let ticket: string;
+      try {
+        ({ ticket } = await api<{ ticket: string }>("/api/ws-ticket", { method: "POST" }));
+      } catch {
+        retryLater();
+        return;
+      }
+      if (stopped) return;
+      ws = new WebSocket(`${url}?ticket=${encodeURIComponent(ticket)}`);
 
       ws.onopen = () => {
         retry = 0;
@@ -50,15 +67,10 @@ export function useOutletSocket({ onEvent, onReconnect, enabled = true }: Option
         }
       };
 
-      ws.onclose = () => {
-        if (stopped) return;
-        const delay = Math.min(1000 * 2 ** retry, MAX_DELAY_MS);
-        retry += 1;
-        timer = setTimeout(connect, delay);
-      };
+      ws.onclose = retryLater;
     };
 
-    connect();
+    void connect();
 
     return () => {
       stopped = true;

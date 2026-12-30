@@ -5,6 +5,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import type { MiddlewareHandler } from "hono";
 import { createTransport } from "nodemailer";
 import { resetPasswordEmail } from "./emails/reset-password";
+import { CLIENT_IP_HEADER } from "./proxy";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (!appOrigin) {
@@ -111,6 +112,8 @@ export const auth = betterAuth({
   },
   advanced: {
     database: { generateId: "uuid" },
+    // Sign-in limits count per address.
+    ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
     crossSubDomainCookies: {
       enabled: Boolean(cookieDomain),
       domain: cookieDomain,
