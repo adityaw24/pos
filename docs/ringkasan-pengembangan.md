@@ -27,7 +27,7 @@ Aplikasi kasir untuk portofolio yang mendekati kebutuhan nyata kafe/restoran:
 | Auth | Better Auth 1.7.30 (email/password, sign-up publik dimatikan) |
 | File storage | Neon Object Storage (bucket `uploads`) lewat Files SDK |
 | Payment gateway | Xendit (`xendit-node@7.0.0`), mode test |
-| Email | SMTP Hostinger lewat `nodemailer` |
+| Email | SMTP Hostinger lewat `nodemailer`. Di production dikirim dari Vercel (`apps/web/app/internal/mail`), karena Railway memblokir SMTP |
 | UI tambahan | `lucide-react`, `qrcode.react`, Radix Select dan Popover, `react-day-picker` 10, `date-fns` |
 | Analytics | Vercel Analytics dan Speed Insights |
 | Task runner | `Makefile` (`make dev`, `make typecheck`, `make db-generate`, `make db-migrate`, dan lainnya) |
@@ -147,10 +147,11 @@ Nilai rahasia tidak pernah dicatat di sini.
 - `DEMO_EMAIL`, `DEMO_PASSWORD`
 - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION` (Object Storage)
 - `XENDIT_SECRET_KEY`, `XENDIT_WEBHOOK_TOKEN` (diisi bersamaan)
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
+- `MAIL_RELAY_URL` di Railway, atau `SMTP_*` di lokal
 
 **Web (Vercel):**
 
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
 - `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`
 - `NEXT_PUBLIC_DEMO_EMAIL`, `NEXT_PUBLIC_DEMO_PASSWORD` (sengaja publik, hanya untuk akun demo)
 

@@ -3,8 +3,8 @@ import * as schema from "@pos/db/schema";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import type { MiddlewareHandler } from "hono";
-import { createTransport } from "nodemailer";
 import { resetPasswordEmail } from "./emails/reset-password";
+import { mailEnabled, sendMail } from "./mail";
 import { CLIENT_IP_HEADER } from "./proxy";
 
 const appOrigin = process.env.APP_ORIGIN;
@@ -20,23 +20,9 @@ const demoEmail = process.env.DEMO_EMAIL?.trim().toLowerCase();
 
 const RESET_TOKEN_TTL_SECONDS = 60 * 60;
 
-// SMTP is optional: without it, reset requests are accepted but no email goes out (logged as a warning).
-const smtpPort = Number(process.env.SMTP_PORT ?? 465);
-const mailer =
-  process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
-    ? createTransport({
-        host: process.env.SMTP_HOST,
-        port: smtpPort,
-        // 465 is implicit TLS; 587 upgrades with STARTTLS.
-        secure: smtpPort === 465,
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-      })
-    : null;
-const mailFrom = process.env.SMTP_FROM ?? process.env.SMTP_USER;
-
 async function sendResetEmail(to: string, name: string, link: string) {
-  if (!mailer || !mailFrom) {
-    console.warn("password reset requested but SMTP is not configured");
+  if (!mailEnabled) {
+    console.warn("password reset requested but email is not configured");
     return;
   }
   const mail = resetPasswordEmail({
@@ -46,13 +32,7 @@ async function sendResetEmail(to: string, name: string, link: string) {
     logoUrl: `${appOrigin}/apple-icon`,
     ttlSeconds: RESET_TOKEN_TTL_SECONDS,
   });
-  await mailer.sendMail({
-    from: { name: "POS Kasir", address: mailFrom },
-    to,
-    subject: mail.subject,
-    text: mail.text,
-    html: mail.html,
-  });
+  await sendMail({ to, subject: mail.subject, text: mail.text, html: mail.html });
 }
 
 export const auth = betterAuth({
