@@ -9,6 +9,7 @@ import { catalog, setCatalogPublisher } from "./routes/catalog";
 import { createOrderRoutes } from "./routes/orders";
 import { paymentRoutes, setPaymentPublisher } from "./routes/payments";
 import { reportRoutes } from "./routes/reports";
+import { erpRoutes, startErpJob } from "./routes/erp";
 import { userRoutes } from "./routes/users";
 import { shiftRoutes } from "./routes/shifts";
 import { tableRoutes } from "./routes/tables";
@@ -137,6 +138,7 @@ app.route("/api", tableRoutes);
 app.route("/api", paymentRoutes);
 app.route("/api", reportRoutes);
 app.route("/api", userRoutes);
+app.route("/api", erpRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 
@@ -237,6 +239,7 @@ export function publishToOutlet(outletId: string, event: { type: string; [key: s
 }
 
 console.log(`api listening on ${server.url}`);
+startErpJob();
 
 process.on("SIGTERM", async () => {
   server.stop();

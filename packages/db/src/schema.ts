@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -381,3 +382,20 @@ export const payments = pgTable(
     check("payments_amount_check", sql`${t.amount} > 0`),
   ],
 );
+
+// An outlet that sends its daily sales to the ERP. Days are WIB calendar days.
+export const erpLinks = pgTable("erp_links", {
+  outletId: uuid("outlet_id")
+    .primaryKey()
+    .references(() => outlets.id, { onDelete: "cascade" }),
+  // Only good for sending sales. Never returned by the API.
+  key: text("key").notNull(),
+  // the last day the ERP has; the next one to send is the day after
+  sentThrough: date("sent_through").notNull(),
+  // the ERP keeps a day it cannot record yet, for example because an item matches no product
+  waiting: boolean("waiting").notNull().default(false),
+  lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});

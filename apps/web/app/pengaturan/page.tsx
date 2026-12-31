@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import { ErpCard } from "@/components/erp-card";
 import { Select } from "@/components/select";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api, ApiError } from "@/lib/api";
@@ -700,6 +701,8 @@ export default function PengaturanPage() {
               </form>
             )}
           </section>
+
+          {isOwner && <ErpCard />}
 
           <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
